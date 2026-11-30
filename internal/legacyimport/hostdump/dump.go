@@ -35,14 +35,21 @@ type Table struct {
 	// and events, bucket_ts for rollups, watermark for host_rollup_state, last_attempt for
 	// host_status, the newest probe whether or not it succeeded).
 	TimeColumn string
+	// Added maps a column an older old build lacks to the old migration that added it. Where a
+	// database does not have such a column, every read here sees NULL in it: exactly what the old
+	// build's own migration gives a row from before the column, so a database from before it and
+	// one after it read alike.
+	Added map[string]int
 }
 
 // Tables are the five host tables in the fixed order the digest covers them. The columns are
-// the old migrations 006 to 008, which the new schema keeps exactly (storage's
+// the old migrations 006 to 010, which the new schema keeps exactly (storage's
 // TestHostTablesMatchTheOldSchema).
 var Tables = []Table{
 	{Name: "host_samples", Key: []string{"host", "ts"}, TimeColumn: "ts",
-		Columns: []string{"host", "ts", "load1", "load5", "load15", "cpu", "mem_total", "mem_available", "disk_total", "disk_free", "uptime_s", "probe_ms"}},
+		Columns: []string{"host", "ts", "load1", "load5", "load15", "cpu", "mem_total", "mem_available", "disk_total", "disk_free", "uptime_s", "probe_ms",
+			"cpu_percent", "mounts", "mem_available_unknown", "probe_version"},
+		Added: map[string]int{"cpu_percent": 9, "mounts": 9, "mem_available_unknown": 9, "probe_version": 10}},
 	{Name: "host_status", Key: []string{"host"}, TimeColumn: "last_attempt",
 		Columns: []string{"host", "status", "reasons", "since", "last_ok", "last_attempt", "next_due", "consecutive_failures", "candidate", "candidate_count"}},
 	{Name: "host_sample_rollups", Key: []string{"host", "grain", "bucket_ts"}, TimeColumn: "bucket_ts",
@@ -104,17 +111,79 @@ func qualified(schema, table string) string {
 	return Quote(schema) + "." + Quote(table)
 }
 
-// SelectAll is the ordered SELECT of a table's columns.
-func (t Table) SelectAll(schema string) string {
+// Present is the columns of t that the table in schema ("" is the main database) has, in t's
+// order. A column t does not list is not reported.
+func Present(ctx context.Context, q Querier, schema string, t Table) ([]string, error) {
+	if schema == "" {
+		schema = "main"
+	}
+	rows, err := q.QueryContext(ctx, "SELECT name FROM pragma_table_info(?, ?)", t.Name, schema)
+	if err != nil {
+		return nil, fmt.Errorf("columns of %s: %w", t.Name, err)
+	}
+	defer func() { _ = rows.Close() }()
+	have := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if serr := rows.Scan(&n); serr != nil {
+			return nil, serr
+		}
+		have[n] = true
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range t.Columns {
+		if have[c] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// Missing is the columns of t not in present.
+func (t Table) Missing(present []string) []string {
+	var out []string
+	for _, c := range t.Columns {
+		if !containsString(present, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Exprs is t's columns in order, quoted, with NULL in place of an Added column that present
+// lacks (a column t requires is named as it is, so a table without it fails the read).
+func (t Table) Exprs(present []string) string {
 	cols := make([]string, len(t.Columns))
 	for i, c := range t.Columns {
+		if _, added := t.Added[c]; added && !containsString(present, c) {
+			cols[i] = "NULL AS " + Quote(c)
+			continue
+		}
 		cols[i] = Quote(c)
 	}
+	return strings.Join(cols, ", ")
+}
+
+func containsString(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// SelectAll is the ordered SELECT of a table's columns, present being the columns the table in
+// schema has (Exprs).
+func (t Table) SelectAll(schema string, present []string) string {
 	keys := make([]string, len(t.Key))
 	for i, c := range t.Key {
 		keys[i] = Quote(c)
 	}
-	return "SELECT " + strings.Join(cols, ", ") + " FROM " + qualified(schema, t.Name) + " ORDER BY " + strings.Join(keys, ", ")
+	return "SELECT " + t.Exprs(present) + " FROM " + qualified(schema, t.Name) + " ORDER BY " + strings.Join(keys, ", ")
 }
 
 // ColumnList is the table's columns, quoted and comma-separated.
@@ -149,9 +218,14 @@ func Tag(v any) (string, error) {
 	return "", fmt.Errorf("hostdump: unexpected value type %T", v)
 }
 
-// Rows calls fn with every row of t, in key order, as scanned values.
+// Rows calls fn with every row of t, in key order, as scanned values: one per column of t, NULL
+// for an Added column the table does not have.
 func Rows(ctx context.Context, q Querier, schema string, t Table, fn func(vals []any) error) error {
-	rows, err := q.QueryContext(ctx, t.SelectAll(schema))
+	present, err := Present(ctx, q, schema, t)
+	if err != nil {
+		return err
+	}
+	rows, err := q.QueryContext(ctx, t.SelectAll(schema, present))
 	if err != nil {
 		return fmt.Errorf("read %s: %w", t.Name, err)
 	}

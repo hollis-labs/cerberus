@@ -57,7 +57,7 @@ func NewRepoIndex(roots []string) *RepoIndex {
 		base := strings.Count(root, string(filepath.Separator))
 		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
-				return nil
+				return nil //nolint:nilerr // an unreadable entry is skipped: the index covers what it can read
 			}
 			if d.IsDir() {
 				name := d.Name()
@@ -87,11 +87,11 @@ func NewRepoIndex(roots []string) *RepoIndex {
 }
 
 func modulePath(gomod string) string {
-	f, err := os.Open(gomod)
+	f, err := os.Open(gomod) //nolint:gosec // G304: a go.mod found walking the configured repository roots
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())

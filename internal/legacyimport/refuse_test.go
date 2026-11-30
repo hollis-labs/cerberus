@@ -52,6 +52,16 @@ func TestRefusalsWriteNothing(t *testing.T) {
 		{name: "wrong schema set", want: "schema_migrations versions [1 2 3 4 5 6 7 8]", setup: func(t *testing.T, f *legacyimporttest.Fixture, _ *legacyimport.Options) {
 			execOld(t, f.OldDB, `INSERT INTO schema_migrations (version, applied_at) VALUES (4, 'x')`)
 		}},
+		{name: "migration 10 without 9", want: "schema_migrations versions [1 2 3 5 6 7 8 10]", setup: func(t *testing.T, f *legacyimporttest.Fixture, _ *legacyimport.Options) {
+			execOld(t, f.OldDB, `INSERT INTO schema_migrations (version, applied_at) VALUES (10, 'x')`)
+		}},
+		{name: "migration recorded, columns missing", want: "host_samples has columns", setup: func(t *testing.T, f *legacyimporttest.Fixture, _ *legacyimport.Options) {
+			execOld(t, f.OldDB, `INSERT INTO schema_migrations (version, applied_at) VALUES (9, 'x')`)
+		}},
+		{name: "columns without their migration", want: "host_samples has columns", setup: func(t *testing.T, f *legacyimporttest.Fixture, _ *legacyimport.Options) {
+			legacyimporttest.UpgradeOldDB(t, f.OldDB, 10)
+			execOld(t, f.OldDB, `DELETE FROM schema_migrations WHERE version = 10`)
+		}},
 		{name: "scheduler row", want: "gosched_schedules holds 1 row", setup: func(t *testing.T, f *legacyimporttest.Fixture, _ *legacyimport.Options) {
 			execOld(t, f.OldDB, `CREATE TABLE gosched_schedules (id TEXT)`, `INSERT INTO gosched_schedules VALUES ('s1')`)
 		}},

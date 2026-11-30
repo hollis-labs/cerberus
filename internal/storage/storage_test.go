@@ -180,8 +180,8 @@ func TestHostTablesMatchTheOldSchema(t *testing.T) {
 	defer func() { _ = old.Close() }()
 	files, _ := filepath.Glob("testdata/old/*.sql")
 	sort.Strings(files)
-	if len(files) != 3 {
-		t.Fatalf("want the 3 old host migrations in testdata/old, found %d", len(files))
+	if len(files) != 5 {
+		t.Fatalf("want the 5 old host migrations in testdata/old, found %d", len(files))
 	}
 	for _, f := range files {
 		data, err := os.ReadFile(f) //nolint:gosec // a test fixture in this package
@@ -457,4 +457,51 @@ func TestImportAppliedWritesDigestsAndKeyTogether(t *testing.T) {
 			t.Fatalf("refused import wrote %d digests", n)
 		}
 	})
+}
+
+// A data dir at version 3 (as substrate-port shipped it) gains main's 009/010 sample columns at
+// 00004 with its samples kept: the columns read NULL for them, which the host store reads as a
+// sample from before the columns, and a new sample stores every column.
+func TestADataDirAtVersionThreeGainsTheSampleColumns(t *testing.T) {
+	ctx := context.Background()
+	fsys, root := storage.Migrations()
+	v3 := fstest.MapFS{}
+	for _, name := range []string{"00001_local.sql", "00002_telemetry.sql", "00003_applied_digest_key.sql"} {
+		raw, err := fs.ReadFile(fsys, root+"/sqlite/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v3[root+"/sqlite/"+name] = &fstest.MapFile{Data: raw}
+	}
+	path := filepath.Join(t.TempDir(), "data", "cerberus.db")
+	cfg := store.Config{Driver: store.DriverSQLite, SQLite: store.SQLiteConfig{Path: path, CreateParentDir: true, ReadConns: 1}}
+	st, err := store.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = migrate.Ensure(ctx, cfg, st, migrate.Source{FS: v3, Root: root}); err != nil {
+		t.Fatalf("migrate to version 3: %v", err)
+	}
+	if err = st.WriteTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		_, xerr := tx.ExecContext(ctx, `INSERT INTO host_samples (host, ts, cpu, mem_total, mem_available, probe_ms) VALUES ('box-1', 1700000000, 4, 8, 0, 12)`)
+		return xerr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	st = open(t, path)
+	s := hosts.NewSampleStore(st)
+	pct := 12.5
+	if err = s.AppendSample(ctx, hosts.Sample{Host: "box-1", At: time.Unix(1_700_000_060, 0).UTC(), CPU: 4, CPUPercent: &pct, ProbeVersion: 1, MemoryTotal: 8, MemoryAvailable: 4}); err != nil {
+		t.Fatalf("a sample after the upgrade: %v", err)
+	}
+	got, err := s.Recent(ctx, "box-1", 5)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Recent = %+v, %v", got, err)
+	}
+	if n, o := got[0], got[1]; n.CPUPercent == nil || *n.CPUPercent != pct || n.ProbeVersion != 1 || n.MemoryAvailableUnknown ||
+		o.CPUPercent != nil || o.ProbeVersion != 0 || !o.MemoryAvailableUnknown || o.CPU != 4 {
+		t.Fatalf("after the upgrade: new %+v, kept %+v", n, o)
+	}
 }

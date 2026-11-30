@@ -47,7 +47,7 @@ func dockerCmd(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return exec.CommandContext(cctx, path, args...).Output()
+	return exec.CommandContext(cctx, path, args...).Output() //nolint:gosec // G204: docker from PATH, with arguments this package composes
 }
 
 // containers inspects every running container and its image.

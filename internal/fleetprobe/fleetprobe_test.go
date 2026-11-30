@@ -40,7 +40,7 @@ func TestFromProcessFlagsReplacedExecutable(t *testing.T) {
 	src, _ := os.Executable()
 	exe := filepath.Join(dir, "sleeper")
 	copyFile(t, src, exe)
-	cmd := exec.Command(exe, "-test.run=TestHelperSleep")
+	cmd := exec.Command(exe, "-test.run=TestHelperSleep") //nolint:gosec // G204: a copy of this test binary
 	cmd.Env = append(os.Environ(), "FLEETPROBE_HELPER=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestScriptServiceUsesScriptAndGit(t *testing.T) {
 	}
 	git("init", "-q")
 	script := filepath.Join(dir, "relay.py")
-	if err := os.WriteFile(script, []byte("print(1)\n"), 0o755); err != nil {
+	if err := os.WriteFile(script, []byte("print(1)\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("add", ".")
@@ -100,7 +100,7 @@ func TestScriptServiceUsesScriptAndGit(t *testing.T) {
 	if strings.Contains(s.Git.Remote, "secret") || strings.Contains(s.Git.Remote, "user") {
 		t.Fatalf("remote leaks credentials: %q", s.Git.Remote)
 	}
-	if err := os.WriteFile(script, []byte("print(2)\n"), 0o755); err != nil {
+	if err := os.WriteFile(script, []byte("print(2)\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if g := readGit(context.Background(), dir); g == nil || !g.Dirty {
@@ -111,7 +111,7 @@ func TestScriptServiceUsesScriptAndGit(t *testing.T) {
 func TestScriptArg(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "app.py")
-	_ = os.WriteFile(f, []byte(""), 0o644)
+	_ = os.WriteFile(f, []byte(""), 0o600)
 	cases := []struct {
 		cmd  []string
 		want string
@@ -238,7 +238,7 @@ func TestContainerServicesNeverCarryEnv(t *testing.T) {
 }
 
 func TestStripCredentials(t *testing.T) {
-	for in, want := range map[string]string{
+	for in, want := range map[string]string{ //nolint:gosec // G101: a fake credential-shaped URL the function must strip
 		"https://x-access-token:abc@github.com/o/r.git": "https://github.com/o/r.git",
 		"https://github.com/o/r.git":                    "https://github.com/o/r.git",
 		"git@github.com:o/r.git":                        "git@github.com:o/r.git",
@@ -252,7 +252,7 @@ func TestStripCredentials(t *testing.T) {
 func TestHashCacheReuse(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "bin")
-	_ = os.WriteFile(f, []byte("#!/bin/sh\necho hi\n"), 0o755)
+	_ = os.WriteFile(f, []byte("#!/bin/sh\necho hi\n"), 0o600)
 	cachePath := filepath.Join(dir, "cache.json")
 	c := loadHashCache(cachePath)
 	fi, _ := os.Stat(f)
@@ -285,11 +285,11 @@ func TestProbeLocalSmoke(t *testing.T) {
 
 func copyFile(t *testing.T, src, dst string) {
 	t.Helper()
-	b, err := os.ReadFile(src)
+	b, err := os.ReadFile(src) //nolint:gosec // G304: the running test binary (os.Executable)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dst, b, 0o755); err != nil {
+	if err := os.WriteFile(dst, b, 0o700); err != nil { //nolint:gosec // G306: the copy is a program the test runs
 		t.Fatal(err)
 	}
 }

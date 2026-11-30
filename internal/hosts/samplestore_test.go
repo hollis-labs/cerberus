@@ -156,8 +156,8 @@ func TestSampleStoreLegacyMemoryRowsReadUnknownWhenZero(t *testing.T) {
 	base := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
 	// Rows written before the flag existed: NULL mem_available_unknown.
 	for i, ma := range []int64{0, 4} {
-		if _, err := s.DB().Exec(`INSERT INTO host_samples (host, ts, mem_total, mem_available) VALUES ('old', ?, 8, ?)`, base.Add(time.Duration(i)*time.Minute).Unix(), ma); err != nil {
-			t.Fatal(err)
+		if _, xerr := s.DB().Exec(`INSERT INTO host_samples (host, ts, mem_total, mem_available) VALUES ('old', ?, 8, ?)`, base.Add(time.Duration(i)*time.Minute).Unix(), ma); xerr != nil {
+			t.Fatal(xerr)
 		}
 	}
 	got, err := st.Recent(ctx, "old", 2) // newest first

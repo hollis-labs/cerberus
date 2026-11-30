@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,8 +43,19 @@ type roundTrip struct {
 
 func setup(t *testing.T) *roundTrip {
 	t.Helper()
+	return setupAt(t, 8)
+}
+
+// setupAt is setup with old's main.db at main's migration top (8: the fixture as written; 9 or
+// 10: legacyimporttest.UpgradeOldDB, both copies alike).
+func setupAt(t *testing.T, top int) *roundTrip {
+	t.Helper()
 	ctx := context.Background()
 	rt := &roundTrip{c1: legacyimporttest.Materialize(t, t.TempDir()), c2: legacyimporttest.Materialize(t, t.TempDir())}
+	if top > 8 {
+		legacyimporttest.UpgradeOldDB(t, rt.c1.OldDB, top)
+		legacyimporttest.UpgradeOldDB(t, rt.c2.OldDB, top)
+	}
 	rt.manifest = filepath.Join(rt.c1.Root, "d3-manifest.json")
 	m, err := manifest.Write(ctx, manifest.Options{OldHome: rt.c1.OldHome, OldDB: rt.c1.OldDB, AnchorAccount: rt.c1.Account, Live: true}, rt.manifest)
 	if err != nil {
@@ -326,7 +338,13 @@ func checkHostUnion(t *testing.T, newDB, oldDB string) {
 		t.Fatal(err)
 	}
 	for _, tbl := range hostdump.Tables {
-		cols := tbl.ColumnList()
+		// Compared on the columns old has: one from before main's 009/010 has no place for what
+		// they added (the report's not_carried).
+		oldCols, perr := hostdump.Present(ctx, db, "main", tbl)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		cols := tbl.Exprs(oldCols)
 		var n, newCount, oldCount int
 		q := "SELECT COUNT(*) FROM (SELECT " + cols + " FROM new." + tbl.Name + " EXCEPT SELECT " + cols + " FROM main." + tbl.Name + ")"
 		if err := db.QueryRowContext(ctx, q).Scan(&n); err != nil || n != 0 {
@@ -712,5 +730,42 @@ func TestExportLegacyHoldsTheOldDaemonLockForTheRun(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(rt2.c2.OldHome, DaemonLockName)); !os.IsNotExist(err) {
 		t.Fatalf("the run created the lock file (%v)", err)
+	}
+}
+
+// Old's main.db from before main's migrations 009/010 has no columns for what they added: the
+// export writes the rest and names those columns. One at 10 takes every column, so new's values
+// there are in old afterwards.
+func TestExportLegacyHostColumnsFollowOldsSchema(t *testing.T) {
+	for _, c := range []struct {
+		top  int
+		want []string
+	}{
+		{top: 8, want: []string{"host_samples.cpu_percent", "host_samples.mounts", "host_samples.mem_available_unknown", "host_samples.probe_version"}},
+		{top: 9, want: []string{"host_samples.probe_version"}},
+		{top: 10},
+	} {
+		t.Run(fmt.Sprint(c.top), func(t *testing.T) {
+			rt := setupAt(t, c.top)
+			r := mustExport(t, rt, rt.options())
+			if r.Result != ResultExported || r.Telemetry == nil || !reflect.DeepEqual(r.Telemetry.NotCarried, c.want) || r.Telemetry.Inserted["host_samples"] == 0 {
+				t.Fatalf("result %s, telemetry %+v, want not_carried %v", r.Result, r.Telemetry, c.want)
+			}
+			checkHostUnion(t, rt.c1.DBPath, rt.c2.OldDB)
+			if c.top < 10 {
+				return
+			}
+			// new's writer never leaves mem_available_unknown NULL, and the fixture's box-1 rows
+			// hold 0 there: every box-1 row in old, new's inserted ones included, has a value.
+			db, err := hostdump.OpenLive(rt.c2.OldDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			var all, set int
+			if qerr := db.QueryRow(`SELECT COUNT(*), COUNT(mem_available_unknown) FROM host_samples WHERE host = 'box-1'`).Scan(&all, &set); qerr != nil || all <= 60 || set != all {
+				t.Fatalf("box-1 rows in old: %d, with mem_available_unknown %d (%v)", all, set, qerr)
+			}
+		})
 	}
 }

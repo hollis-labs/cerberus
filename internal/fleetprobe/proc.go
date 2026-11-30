@@ -35,7 +35,7 @@ func readProcTable(root string) *procTable {
 // readPPID parses field 4 of /proc/<pid>/stat. The comm field (2) may contain
 // spaces and parentheses, so parsing starts after the last ')'.
 func readPPID(statPath string) int {
-	b, err := os.ReadFile(statPath)
+	b, err := os.ReadFile(statPath) //nolint:gosec // G304: a /proc/<pid>/stat path built from the process table
 	if err != nil {
 		return 0
 	}
