@@ -11,6 +11,7 @@ adds its rows. The plan is `docs/substrate-port-plan.md`.
 | BOM does not pin `libs/security/webauthn` (passkey approvals). | Not pinned until the owner decides whether passkey approvals stay. Every package that depends on it is out of this branch (`docs/architecture.md`). |
 | `substrate scan-public --ref HEAD` reports findings carried from `main` (test fixtures with fake keys, example paths and addresses in docs; tree and history). None come from the port's own files. | Needs triage: fix or allowlist with a reason, owner sign-off for history. |
 | Code carried from `main` has lint findings that `main` never gated in full. | CI lints new issues only; each slice cleans what it ports. |
+| Main's features from the sync of 2026-11-30 that touch code the port replaced: `cerberus fleet probe\|inventory\|stage-probe\|audit`, `cerberus_fleet_inventory`, `cerberus_fleet_snapshot` (`/hosts/_fleet_snapshot`), `cerberus deploy record` and the Ops deploy sink (`--ops-id`, `--workstream`, `--task`, `ops:` in `events.yaml`), the build-lock fix to a deploy's source recheck, and the MCP HTTP auth provider seam. Their docs (`docs/fleet.md`, `docs/fleet-snapshot.md`, `docs/ops-deploy-sink.md`, `docs/mcp-library-adoption.md`) describe main's build. The standalone packages `internal/fleetprobe`, `internal/opsref` and `internal/opssink` are carried, unwired. | Not served by this build yet; one carry-over task each, listed in the sync PR (plan section 10). |
 
 ## Known changes
 
