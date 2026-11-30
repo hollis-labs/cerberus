@@ -132,8 +132,13 @@ func TestImportStandby(t *testing.T) {
 	}
 
 	// Once: an existing sidecar is refused, and left as it is.
-	if r, err := ImportStandby(StandbyOptions{From: archive, DataDir: data}); !errors.Is(err, ErrRefused) || !strings.Contains(r.Refusals[0], "exists") {
+	r, err = ImportStandby(StandbyOptions{From: archive, DataDir: data})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(r.Refusals[0], "exists") {
 		t.Fatalf("a second import: %v %v", err, r.Refusals)
+	}
+	// Its own wording: an import-standby refusal never reads as export-legacy's.
+	if msg := err.Error(); msg != "import-standby refused; nothing was imported" || strings.Contains(msg, "export-legacy") || r.Error != msg {
+		t.Fatalf("the refusal reads %q (report error %q)", msg, r.Error)
 	}
 }
 

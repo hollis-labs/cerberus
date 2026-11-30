@@ -145,7 +145,7 @@ func ImportStandby(o StandbyOptions) (*StandbyReport, error) {
 	}
 	refuse := func(format string, args ...any) (*StandbyReport, error) {
 		r.Refusals = append(r.Refusals, fmt.Sprintf(format, args...))
-		return finish(ResultRefused, ErrRefused)
+		return finish(ResultRefused, ErrStandbyRefused)
 	}
 	for _, p := range []struct{ name, path string }{{"--from", o.From}, {"the data directory", o.DataDir}} {
 		if p.path == "" || !filepath.IsAbs(p.path) {
@@ -216,7 +216,7 @@ func ImportStandby(o StandbyOptions) (*StandbyReport, error) {
 		r.Chain.Verify = "problems: " + checked.Err().Error()
 		_ = os.RemoveAll(partial)
 		r.Refusals = append(r.Refusals, "the standby audit chain does not verify: "+checked.Err().Error())
-		return finish(ResultRefused, ErrRefused)
+		return finish(ResultRefused, ErrStandbyRefused)
 	}
 
 	// Which key each standby verb's ArgsDigest was made with.
@@ -261,7 +261,7 @@ func ImportStandby(o StandbyOptions) (*StandbyReport, error) {
 		if jerr := json.Unmarshal(data, &s); jerr != nil {
 			_ = os.RemoveAll(partial)
 			r.Refusals = append(r.Refusals, fmt.Sprintf("%s does not parse: %v", standbySessions, jerr))
-			return finish(ResultRefused, ErrRefused)
+			return finish(ResultRefused, ErrStandbyRefused)
 		}
 		if s.IDs == nil {
 			s.IDs = []string{}

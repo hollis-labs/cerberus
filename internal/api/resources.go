@@ -22,6 +22,9 @@ type Observation struct {
 	Unit string
 	// Detail explains an unknown state.
 	Detail string
+	// OperatorStopped is the operator's pause mark on the resource (old's operator_stopped):
+	// the lane's pause state in supervise mode, old's marks in the adopted root in observe mode.
+	OperatorStopped bool
 	// Systemd is the unit's record for a systemd-supervised resource, when the user manager
 	// answered; nil leaves the systemd_* fields omitted.
 	Systemd *SystemdDetail
@@ -160,8 +163,9 @@ func (f ListFilter) keep(r config.ResourceDef) bool {
 		(f.Tag == "" || containsTagFold(r.Tags, f.Tag))
 }
 
-// resourceInfo is the old ListResources row for r. The operator-stopped mark and artifact
-// drift arrive with supervision (slice 5); in observe mode they are not reported.
+// resourceInfo is the old ListResources row for r. operator_stopped is the operator's pause mark
+// as the observation reports it, set on every locally supervised resource as the old build set
+// it; artifact drift arrives with supervision (slice 5).
 func resourceInfo(r config.ResourceDef, obs Observation) ResourceInfo {
 	info := ResourceInfo{
 		ID: r.ID, Name: r.Name, Type: r.Type, Project: r.Project, Connector: r.Connector, Host: r.Host,
@@ -176,6 +180,7 @@ func resourceInfo(r config.ResourceDef, obs Observation) ResourceInfo {
 	}
 	if supervisedLocally(r.Type, r.Connector) {
 		info.Status = obs.State
+		info.OperatorStopped = obs.OperatorStopped
 	} else {
 		info.Status = unsupervisedStatus
 		info.RecommendedNextStep = unsupervisedNextStep(r.ID, r.Connector)
@@ -196,6 +201,7 @@ func runtimeStatus(r config.ResourceDef, obs Observation) ResourceRuntimeStatus 
 		return st
 	}
 	st.Mode, st.Supervisor, st.RunFrom = resourceMode(r), resourceSupervisor(r), resourceRunFrom(r)
+	st.OperatorStopped = obs.OperatorStopped
 	st.HasBuild = hasBuildStrategy(r.Config)
 	st.ServiceName = obs.Unit
 	st.Status = obs.State

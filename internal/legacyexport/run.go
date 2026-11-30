@@ -41,6 +41,15 @@ import (
 // ErrRefused is a run that refused before writing anything; the report names why.
 var ErrRefused = errors.New("export-legacy refused; nothing was written")
 
+// ErrStandbyRefused is an import-standby run that refused; nothing was imported and the report
+// names why. It is ErrRefused (errors.Is) with import-standby's own wording.
+var ErrStandbyRefused error = standbyRefusal{}
+
+type standbyRefusal struct{}
+
+func (standbyRefusal) Error() string        { return "import-standby refused; nothing was imported" }
+func (standbyRefusal) Is(target error) bool { return target == ErrRefused }
+
 // ExitTelemetryPending is the exit code of a run that finished every step but the class B one.
 const ExitTelemetryPending = 3
 

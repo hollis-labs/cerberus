@@ -56,7 +56,8 @@ func call(t *testing.T, method, url, key string) (int, string) {
 // and nothing else, a key cannot be minted with approve or a wildcard covering it, and a key
 // never reaches the approve routes.
 func TestAuthEnforcedEndToEnd(t *testing.T) {
-	s := newSandbox(t, "")
+	s := newSandbox(t, "httphost: { addr: \"127.0.0.1:0\", allowed_hosts: [ops.example.test] }\n"+
+		"identity: { allowed_origins: [\"https://console.example.test\"] }\n")
 	if code, out := runWithStdin(t, s, "correct horse battery staple\n", "identity", "setup", "--username", "owner", "--display-name", "Owner"); code != 0 {
 		t.Fatalf("identity setup: %d %s", code, out)
 	}
@@ -88,6 +89,24 @@ func TestAuthEnforcedEndToEnd(t *testing.T) {
 	}
 	if code, body := call(t, "GET", base+"/api/resources", key); code != 200 || body != "[]\n" {
 		t.Fatalf("read key on /api/resources: %d %q", code, body)
+	}
+	// An unknown Host is refused before any handler, even with a good key (plan 9.2); loopback,
+	// the public name (from identity.allowed_origins) and httphost.allowed_hosts pass.
+	for host, want := range map[string]int{
+		"unknown.invalid": 403, "localhost": 200, "console.example.test": 200, "ops.example.test:4786": 200,
+	} {
+		req, _ := http.NewRequest("GET", base+"/api/resources", nil) //nolint:noctx // loopback child
+		req.Host = host
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != want || (want == 403 && !strings.Contains(string(b), "host_not_allowed")) {
+			t.Fatalf("Host %s: %d %s, want %d", host, resp.StatusCode, b, want)
+		}
 	}
 	if code, body := call(t, "GET", base+"/api/hosts", key); code != 200 || body != "[]\n" {
 		t.Fatalf("read key on /api/hosts: %d %q", code, body)

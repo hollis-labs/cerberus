@@ -311,7 +311,8 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 		obs := a.o.Observer.Observe(r.Context(), d)
 		h.Resources = append(h.Resources, ResourceHealth{
 			ResourceID: d.ID, Status: obs.State, Healthy: obs.State == "running",
-			Mode: resourceMode(d), Supervisor: resourceSupervisor(d), RunFrom: resourceRunFrom(d),
+			OperatorStopped: obs.OperatorStopped,
+			Mode:            resourceMode(d), Supervisor: resourceSupervisor(d), RunFrom: resourceRunFrom(d),
 		})
 	}
 	writeScoped(GateContext(r.Context()), w, h)
@@ -361,7 +362,7 @@ func (a *API) inspect(w http.ResponseWriter, r *http.Request) {
 	writeScoped(GateContext(r.Context()), w, ResourceInspect{
 		ID: st.ID, Name: st.Name, Type: st.Type, Project: st.Project, Connector: st.Connector,
 		Mode: st.Mode, Supervisor: st.Supervisor, RunFrom: st.RunFrom, URL: st.URL, Port: st.Port,
-		Status: st.Status, ServiceName: st.ServiceName,
+		Status: st.Status, OperatorStopped: st.OperatorStopped, ServiceName: st.ServiceName,
 		RecommendedReason: st.RecommendedReason, RecommendedNextStep: st.RecommendedNextStep,
 	})
 }

@@ -509,3 +509,43 @@ func TestUnitPathKeyKeepsUnitsWhateverTheProcessPath(t *testing.T) {
 		})
 	}
 }
+
+// operator_stopped (old's pause mark) comes from where the pause lives: in supervise mode the class
+// A store's pause state, never old's marker files; in observe mode old's marks in the adopted
+// root (the per-resource one or the global one), read without writing.
+func TestOperatorStoppedReadsThePauseWhereItLives(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "adopted")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "paused.marked"), []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := newLaneWith(t, "cerberus-substrate", func(o *supervise.Options) { o.AdoptRoot = root })
+	if err := storage.SetPaused(ctx, l.st, "stored", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !l.svc.OperatorStopped(ctx, "stored") || l.svc.OperatorStopped(ctx, "marked") {
+		t.Fatal("supervise mode: the pause is the store's, not old's marks")
+	}
+
+	observe, err := supervise.New(supervise.Options{Mode: settings.ModeObserve, AdoptRoot: root,
+		Resources: func() ([]config.ResourceDef, error) { return nil, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !observe.OperatorStopped(ctx, "marked") || observe.OperatorStopped(ctx, "stored") || observe.OperatorStopped(ctx, "other") {
+		t.Fatal("observe mode: the pause is old's marks in the adopted root")
+	}
+	if err := os.WriteFile(filepath.Join(root, "paused"), []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !observe.OperatorStopped(ctx, "other") {
+		t.Fatal("observe mode: the global mark pauses every resource")
+	}
+	entries, _ := os.ReadDir(root)
+	if len(entries) != 2 {
+		t.Fatalf("the read wrote into the adopted root: %v", entries)
+	}
+}

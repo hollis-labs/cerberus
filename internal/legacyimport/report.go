@@ -133,6 +133,15 @@ type AuditReport struct {
 	NewAnchorWritten     bool            `json:"new_anchor_written"`
 	DigestKeySHA256Equal bool            `json:"digest_key_sha256_equal"`
 	KeyFingerprint       string          `json:"key_fingerprint"`
+	// ReplacedStaleAnchor is the previous attempt's item --replace-stale-anchor replaced.
+	ReplacedStaleAnchor *StaleAnchor `json:"replaced_stale_anchor,omitempty"`
+}
+
+// StaleAnchor is the head a replaced keychain item held.
+type StaleAnchor struct {
+	Account string `json:"account"`
+	Seq     uint64 `json:"seq"`
+	Hash    string `json:"hash"`
 }
 
 // ApprovalsReport is R6 and R7.
@@ -304,6 +313,9 @@ func (r *Report) WriteText(w io.Writer) error {
 	}
 	if a := r.Audit; a != nil {
 		p("  audit: %d records; old anchor %s; copy %s; new anchor %s (%s)", a.Records, a.OldAnchorVerify, a.CopyVerify, a.NewAnchorVerify, a.NewAnchorAccount)
+		if s := a.ReplacedStaleAnchor; s != nil {
+			p("  audit: replaced the stale anchor for %s (head seq %d)", s.Account, s.Seq)
+		}
 	}
 	if a := r.Approvals; a != nil {
 		p("  approvals: %d events, %d lines; %d legacy, %d verified, %d failed", a.Events, a.Lines, len(a.Legacy), a.Verified, a.Failed)

@@ -90,6 +90,7 @@ func newAPI(app *module.App, home string, lane *supervise.Service, g *gate.Gate,
 	var deploys api.DeployRecorder
 	if lane != nil {
 		po.DependencyWarnings = lane.DependencyWarnings
+		po.OperatorStopped = lane.OperatorStopped
 		pipelines = lane
 		deploys = lane
 	}
@@ -186,6 +187,11 @@ func (c *cerberus) serve(ctx context.Context) error {
 	if err := requireLoopback(app); err != nil {
 		return err
 	}
+	hosts, err := requireHostCheck(app)
+	if err != nil {
+		return err
+	}
+	slog.Info("cerberus host check", "allowed_hosts", hosts, "loopback", true)
 	if database.From(app) == nil {
 		return errors.New("the database module must be started")
 	}
@@ -408,7 +414,7 @@ func startSupervision(app *module.App) (supervision, error) {
 	}
 	service.SetStateRoot(dirs.Data)
 	opsMap := cfg.Ops.Map
-	opts := supervise.Options{Mode: cfg.Mode, Resources: resources, Home: home, StateDir: dirs.Data, SelfID: cfg.SelfResourceID,
+	opts := supervise.Options{Mode: cfg.Mode, Resources: resources, Home: home, StateDir: dirs.Data, SelfID: cfg.SelfResourceID, AdoptRoot: cfg.AdoptRoot,
 		InstallAfterBuild: cfg.Build.InstallAfterBuild, OpsMapping: func() opsref.Mapping { return opsMap }}
 	// The PATH written into rendered units comes from cerberus.unit_path when set, not from this
 	// process's own PATH (runbook O8): the units stay the old build's, byte for byte.

@@ -81,13 +81,38 @@ func ResumeService(serviceID string) error {
 	return nil
 }
 
-// IsGloballyPaused returns true if the global pause flag is set.
-func IsGloballyPaused() bool {
-	path, err := globalPausePath()
+// markerPath is ~/.cerberus/<name> for a read: unlike pauseDir it creates nothing, so a
+// reader never writes into the home it reads.
+func markerPath(name string) (string, bool) {
+	home, err := os.UserHomeDir()
 	if err != nil {
+		return "", false
+	}
+	return filepath.Join(home, ".cerberus", name), true
+}
+
+// IsServicePausedIn is IsServicePaused for the old build's tree at root (the adopted root,
+// ~/.cerberus on a host): the global flag or the per-service flag, read without creating
+// anything.
+func IsServicePausedIn(root, serviceID string) bool {
+	if root == "" {
 		return false
 	}
-	_, err = os.Stat(path)
+	for _, name := range []string{"paused", "paused." + serviceID} {
+		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// IsGloballyPaused returns true if the global pause flag is set.
+func IsGloballyPaused() bool {
+	path, ok := markerPath("paused")
+	if !ok {
+		return false
+	}
+	_, err := os.Stat(path)
 	return err == nil
 }
 
@@ -97,10 +122,10 @@ func IsServicePaused(serviceID string) bool {
 	if IsGloballyPaused() {
 		return true
 	}
-	path, err := servicePausePath(serviceID)
-	if err != nil {
+	path, ok := markerPath("paused." + serviceID)
+	if !ok {
 		return false
 	}
-	_, err = os.Stat(path)
+	_, err := os.Stat(path)
 	return err == nil
 }

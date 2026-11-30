@@ -14,7 +14,7 @@ mkdir -p "$RH_OUT" "$RH_LOGS" "$RH_WORK"
 chmod 0700 "$RH_WORK"
 
 # The live demo host: the operator's own session.
-LIVE_HOME=/home/operator
+LIVE_HOME=/home/operator # the lab container's operator user (test/lab)
 LIVE_UID=1000
 LIVE_RT=/run/user/$LIVE_UID
 LIVE_BUS="unix:path=$LIVE_RT/bus"

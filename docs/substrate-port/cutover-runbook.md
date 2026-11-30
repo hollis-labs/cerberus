@@ -95,8 +95,9 @@ export SHADOW_UNIT=com.hollis-labs.cerberus.cerberus.cerberus-substrate.service
    stop|apply|reload|deploy|sync|remove` carries `--ack`.
 4. No command starts at a bare `cerberus`.
 5. Every `sqlite3` line opens a live database only as `file:…?mode=ro`, after a `test -f` in the same block.
-6. Every `register` of a descriptor follows, in the same block, a `! grep -q '<OLD_DAEMON_PATH>' <that file>`: a copy
-   still carrying the placeholder would serve new with a broken `PATH` (O8).
+6. Every `register` of a descriptor follows, in the same block, a `! grep -q '<OLD_DAEMON_PATH>' <that file>` and a
+   `$NEW validate <that file>`: a copy still carrying the placeholder would serve new with a broken `PATH` (O8). New's
+   `register` and `validate` refuse a `PATH` entry that is not absolute; old's `register` does not check it.
 
 ## 2. Open items before D
 
@@ -336,7 +337,10 @@ chmod 0600 $OVERRIDE
 fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow --dry-run
 fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow
 ! grep -q '<OLD_DAEMON_PATH>' ~/.config/cerberus/cerberus-substrate.cerberus.yaml
+$NEW validate ~/.config/cerberus/cerberus-substrate.cerberus.yaml
 $LEGACY register ~/.config/cerberus/cerberus-substrate.cerberus.yaml
+head -c 24 /dev/urandom | base64 | $NEW identity setup --username shadow-owner
+$NEW identity key create --name shadow-read --scope cerberus.read --out $RB/shadow-read.key
 $LEGACY resource apply cerberus-substrate --ack
 fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow --restart-done
 systemctl --user cat $SHADOW_UNIT
@@ -347,43 +351,55 @@ systemctl --user show -p Environment --value $SHADOW_UNIT | tr ' ' '\n' | sed -n
   warning (the resource's project `cerberus` is not the file's); the dry run lists the install and the restart
   request; the real deploy installs, flips `$NEW` and **exits 10**, printing `cerberus resource reload
   cerberus-substrate --ack` (do not run that line: it is the old command through `PATH`; the two `$LEGACY` lines
-  replace it); `apply` creates and starts `$SHADOW_UNIT`; `--restart-done` passes the health check. The unit's
+  replace it); `$NEW validate` prints `OK` (new refuses a `PATH` entry that is not absolute, so an unfilled
+  `<OLD_DAEMON_PATH>` fails here; `$LEGACY register` does not check it, which is why both guards precede it);
+  `identity setup` creates a throwaway owner in the observe data directory, with a random password nobody keeps (C3's
+  read key needs an owner; the directory, owner and key are moved aside at D4 and die with it); `apply` creates and
+  starts `$SHADOW_UNIT`; `--restart-done` passes the health check. The unit's
   `ExecStart` is `$NEW serve` with `SUBSTRATE_CONFIG` and `CERBERUS_DATA_DIR`; its `PATH` is `$NEW`'s
   directory followed by `$RB/old-daemon-path` (the `diff` prints nothing), never the phase B `PATH` with `$LEGACY`'s
   directory (O8).
-- **Stop if:** 4786 is taken, the owner already exists, the placeholder is left, the unit's `PATH` is not `$NEW`'s
+- **Stop if:** 4786 is taken, the registry owner `cerberus-substrate` already exists, the placeholder is left or
+  `$NEW validate` refuses, the unit's `PATH` is not `$NEW`'s
   directory followed by `$RB/old-daemon-path`, a validation error, the apply asks an approval the owner does not give, or health fails.
 - **Rollback:** R-C.
 
 ### C2. New in observe mode
 
+A unit Cerberus writes sends the process's output to files under `~/.cerberus/apps/<project>/<id>/logs/`
+(`StandardOutput=append:` and `StandardError=append:`), so `journalctl -u` shows only systemd's own lines. New logs
+to standard error.
+
 ```sh
 curl -fsS $API/healthz
-journalctl --user -u $SHADOW_UNIT -n 100 --no-pager
+systemctl --user cat $SHADOW_UNIT | grep -E '^Standard(Output|Error)='
+tail -n 100 ~/.cerberus/apps/cerberus/cerberus-substrate/logs/stderr.log
 ```
 
-- **Expect:** `{"status":"ok",…}`; the log line `cerberus supervision` with `mode=observe`,
+- **Expect:** `{"status":"ok",…}`; the unit appends to `stdout.log` and `stderr.log` in that directory; the log line
+  `cerberus supervision` with `mode=observe`,
   `self=cerberus-substrate` and `unit=com.hollis-labs.cerberus.cerberus.cerberus-substrate.service`.
 - **Stop if:** health fails, or the log names another mode, self id or unit.
 - **Rollback:** R-C.
 
 ### C3. Soak (at least 24 h)
 
-New has no client key before D6 (S4). For the diff, the Cerberus Lead mints one read key into the observe data
-directory before C1's apply (it is moved aside with that directory at D4 and dies with it):
-`$NEW identity key create --name shadow-read --scope cerberus.read --out $RB/shadow-read.key`.
+New has no client key before D6 (S4). For the diff, C1 minted one read key, `$RB/shadow-read.key`, into the observe
+data directory before its apply: `identity key create` needs an owner, so C1 first creates a throwaway one there
+(`shadow-owner`, a random password nobody keeps). Both are moved aside with that directory at D4 and die with it; the
+real owner is created at D6, on the migrated data directory.
 
 ```sh
-$NEW identity key create --name shadow-read --scope cerberus.read --out $RB/shadow-read.key
 curl -fsS -H "Authorization: Bearer $(cat $RB/shadow-read.key)" $API/api/resources > $RB/c3-new-resources.json
 $LEGACY resource list -o json > $RB/c3-old-resources.json
 diff <(jq -S 'map({id,status})' $RB/c3-old-resources.json) <(jq -S 'map({id,status})' $RB/c3-new-resources.json)
-lsof -p "$(systemctl --user show -p MainPID --value $SHADOW_UNIT)" | grep -E '\.cerberus|cerberus/workspaces'
+lsof -p "$(systemctl --user show -p MainPID --value $SHADOW_UNIT)" | grep -E '\.cerberus|cerberus/workspaces' | grep -v -E '/apps/cerberus/cerberus-substrate/logs/std(out|err)\.log$'
 ps --ppid "$(systemctl --user show -p MainPID --value $SHADOW_UNIT)" -o pid,cmd
 ```
 
 - **Expect:** no difference in ids and statuses; new holds no file under `~/.cerberus` or old's database open for
-  writing (`lsof` mode `r` only); no child process of new; A4's parity holds (new renders workload units under `cerberus.unit_path`, set at
+  writing (`lsof` mode `r` only). The unit's own `stdout.log` and `stderr.log` (C2), which systemd opened for append as
+  fds 1 and 2, are filtered out: they are new's output, not old's state; no child process of new; A4's parity holds (new renders workload units under `cerberus.unit_path`, set at
   D5c; in observe mode it renders none); observe mode reports no resource as
   changed.
 - **Stop if:** any difference, any write handle, any plugin under new.
@@ -552,6 +568,8 @@ JSON one.
   `source_unchanged: true`, the accepted schema set (O5), no pause target naming no resource (D2b removed the
   debris), `reservations_without_receipt` reviewed, `config.yaml` with no `resources:` or `projects:`.
 - **Stop if:** any refusal or difference. A refusal leaves the data directory absent: fix the cause, then run again.
+  On a second attempt after a rollback, a refusal that the keychain already holds a different anchor item for
+  `$DATA/audit` is the first attempt's: R-A.
 - **Rollback:** R-D.
 
 #### D5b. Digest key, before the first supervise start [item 4]
@@ -571,7 +589,20 @@ $NEW audit verify
 Merge `$DATA/migration/config-fragment.yaml` (old `config.yaml`, `events.yaml` and `connector-config.yaml` as config
 keys) into `$OVERRIDE` by hand, and set `cerberus.unit_path` to the A4 capture (O8): old's `config.yaml` has no
 PATH, so the fragment does not carry it. The fragment carries `web.public_url` as a comment: put that origin in
-`identity.allowed_origins`, the public name in the allowed hosts, and `identity.trusted_proxy: true`.
+`identity.allowed_origins` and set `identity.trusted_proxy: true`.
+
+New always refuses a request whose `Host` is not allowed (403 `host_not_allowed`, plan 9.2; `httphost`'s Host check,
+on by default). The allowed names are the loopback names and addresses, the host of each `identity.allowed_origins`
+entry (so the public name is allowed by the origin alone), and any extra name in `httphost.allowed_hosts`. Nothing
+else is needed for the console's public name; `httphost.check_host: false` is refused at start.
+
+```text
+cerberus:
+  unit_path: <the A4 capture, $RB/old-daemon-path>
+identity:
+  allowed_origins: ["https://<public-name>"]
+  trusted_proxy: true
+```
 
 ```sh
 cat $DATA/migration/config-fragment.yaml
@@ -583,7 +614,7 @@ $NEW config validate
 - **Expect:** the resolved config shows the old values under `cerberus.*` (host monitor, build, connectors, event
   export off), `mode: observe` still, `self_resource_id: cerberus-substrate`, `unit_path` equal to
   `$RB/old-daemon-path`, and the public origin equal to the old
-  `web.public_url`.
+  `web.public_url`. At D7 new's log line `cerberus host check` lists `<public-name>` in `allowed_hosts`.
 - **Stop if:** an unknown key, `unit_path` unset or different from `$RB/old-daemon-path`, a value that differs from the old one, or a public name that is not `<public-name>`.
 - **Rollback:** R-D.
 
@@ -613,20 +644,33 @@ One more `key create` per other machine caller in plan 6 (O7).
 
 Edit `$OVERRIDE`: `mode: supervise`.
 
+New's first monitor pass runs as it starts, before any scripted apply: it starts the down, unpaused `auto_restart`
+sessions D1b reviewed, and any session in `sessions.json` that is also `auto_restart` (parity: old does the same on
+any restart). An apply of a session that is already running answers `already running` and changes nothing. So the
+step applies only the listed sessions that are not running yet, and then checks the state, not the apply's answer.
+
 ```sh
 $LEGACY resource apply cerberus-substrate --ack
 $LEGACY resource status cerberus-substrate
 curl -fsS $API/healthz
-journalctl --user -u $SHADOW_UNIT -n 100 --no-pager
-jq -r '.sessions[]' ~/.cerberus/standby.d/sessions.json | while read -r id; do $NEW resource apply "$id" --ack; done
+tail -n 100 ~/.cerberus/apps/cerberus/cerberus-substrate/logs/stderr.log
+jq -r '.sessions[]' ~/.cerberus/standby.d/sessions.json | sort > $RB/d7-sessions.txt
+$NEW resource list -o json > $RB/d7-before-apply.json
+jq -r '.[] | select(.status=="running") | .id' $RB/d7-before-apply.json | sort | comm -23 $RB/d7-sessions.txt - > $RB/d7-to-apply.txt
+while read -r id; do $NEW resource apply "$id" --ack; done < $RB/d7-to-apply.txt
+sleep 30
 $NEW resource list -o json > $RB/d7-resource-list.json
+jq -r '.[] | select(.status=="running") | .id' $RB/d7-resource-list.json | sort | comm -23 $RB/d7-sessions.txt -
+jq -r '.[] | select(.status=="running") | .id' $RB/d7-resource-list.json | sort | comm -23 $RB/d1-reviewed-unpaused.txt -
 ```
 
 - **Expect:** `running`; health ok; the log shows `mode=supervise`, the self check passing on `$SHADOW_UNIT`,
-  plugins loaded and the host monitor started; each listed session applied; new's first monitor pass also starts
-  the sessions D1b left unpaused (parity).
+  plugins loaded and the host monitor started; `d7-to-apply.txt` holds the listed sessions the monitor did not
+  start, each applied (an `already running` answer is the monitor getting there first, not a failure); after one
+  monitor interval (30 s) the two `comm` lines print nothing: every session in `sessions.json` and every session D1b
+  left unpaused runs under new.
 - **Stop if:** new refuses supervise mode (a digest key fingerprint mismatch, a self check failure), a plugin fails to
-  load, or a session does not start.
+  load, or either `comm` line prints a session.
 - **Rollback:** from here on, R-DE.
 
 ### D8. The CLI on `PATH`
@@ -706,14 +750,19 @@ Unit files and `$LEGACY` are kept.
 
 ### F2. Archive `standby.d` and import it
 
+Old must be stopped first (F1): a running old keeps its `standby.d` files open and goes on appending to them after
+the move, into the archive.
+
 ```sh
+systemctl --user is-active $DAEMON_UNIT
 mv ~/.cerberus/standby.d <old-tree-archive>/standby.d
 $NEW import-standby --from <old-tree-archive>/standby.d -o json > $RB/f2-import-standby.json
 ```
 
-- **Expect:** the sidecar under `$DATA/sidecar/standby/`; the chain verifies; each standby verb record reports
+- **Expect:** `is-active` prints `inactive`; the sidecar under `$DATA/sidecar/standby/`; the chain verifies; each standby verb record reports
   `main`, `standby` or `both`; `sessions.json` parses.
-- **Stop if:** the import refuses.
+- **Stop if:** old's daemon is active, or the import refuses (`import-standby refused; nothing was imported`, with
+  the reason in the report).
 - **Rollback:** move `standby.d` back (the sidecar is read-only and harmless).
 
 ### F3. Re-home on the canonical unit [item 2]
@@ -752,7 +801,8 @@ fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerber
 systemctl --user enable $DAEMON_UNIT
 systemctl --user show -p ExecStart -p Environment $DAEMON_UNIT
 systemctl --user show -p Environment --value $DAEMON_UNIT | tr ' ' '\n' | sed -n 's/^PATH=//p' | diff - <(echo "$(dirname "$NEW"):$(cat $RB/old-daemon-path)")
-journalctl --user -u $DAEMON_UNIT -n 100 --no-pager
+systemctl --user cat $DAEMON_UNIT | grep -E '^Standard(Output|Error)='
+tail -n 100 ~/.cerberus/logs/systemd-stderr.log
 systemctl --user disable $SHADOW_UNIT
 mv ~/.config/systemd/user/$SHADOW_UNIT $RB/
 systemctl --user daemon-reload
@@ -762,7 +812,9 @@ systemctl --user daemon-reload
   `cerberus-daemon-service`, if registered, does: deregister its owner first, with the owner's agreement); the deploy
   backs up `cerberus.db`, writes `zz-cerberus-substrate.conf`, reloads the user manager, restarts `$DAEMON_UNIT` and
   passes health; `ExecStart` is `$NEW serve`; the unit's `PATH` is `$NEW`'s directory followed by `$RB/old-daemon-path`
-  (the `diff` prints nothing; the B drop-in's `PATH` is overridden, and that drop-in stays for the rollback, O8); the log shows `self=cerberus-daemon` and
+  (the `diff` prints nothing; the B drop-in's `PATH` is overridden, and that drop-in stays for the rollback, O8); the unit
+  `cerberus install` wrote appends its output to `~/.cerberus/logs/systemd-stdout.log` and `systemd-stderr.log` (the
+  `cat` line names them; read the one it names if it differs), and that log shows `self=cerberus-daemon` and
   `unit=com.hollis-labs.cerberus.service`; plugins and dev sessions back within 30 s.
 - **Stop if:** the self check refuses, health fails, the unit's `PATH` is not `$NEW`'s directory followed by
   `$RB/old-daemon-path`, or a plugin or session does not come back.
@@ -814,8 +866,8 @@ $LEGACY daemon status
 ```
 
 - **Expect:** old restarts its loops and plugins and starts the sessions in `sessions.json`; its state is as at D2.
-  New stays stopped; whatever `migrate-from` or D6 wrote in `$DATA` is left for the decision (move it aside before a
-  second attempt).
+  New stays stopped; whatever `migrate-from` or D6 wrote in `$DATA` is left for the decision (a second attempt moves
+  it aside: R-A).
 
 ### R-DE. From D step 7 to the end of E [items 8, 14, 16]
 
@@ -856,8 +908,11 @@ $LEGACY daemon status
    - **Stop if:** exit 1 (a refusal names the first mismatch). A crash mid-append: R-X.
 4. Start old (the flag is still present, so it starts in standby) and check [item 14].
 
+   Old answers on its socket a moment (0.2 to 0.4 s seen) before `daemon status` reports standby, so wait for it.
+
    ```sh
    systemctl --user start $DAEMON_UNIT
+   until $LEGACY daemon status | grep -q 'standby'; do sleep 1; done
    $LEGACY daemon status
    $LEGACY audit verify
    tail -n 1 ~/.cerberus/approvals/events.jsonl
@@ -957,15 +1012,41 @@ e. Prepare standby for old. `standby.d/` was archived at F2, so create it fresh;
 
 f. Then R-DE steps 3 to 8: export-legacy, start old's daemon (it starts in standby and rereads state) with the step 4
    checks, `rm ~/.cerberus/standby`, repoint the CLI, revert the client changes, and re-enable and start old's console
-   unit (disabled at F1).
+   unit (disabled at F1). With `cerberus-substrate` deregistered at F3, the flag names an absent resource: old
+   still enters standby (reads only), but `daemon status` reports it only a moment after the socket answers, hence
+   the `until` line.
 
    ```sh
    $NEW export-legacy --since $SNAP/d3-manifest.json -o json > $RB/rf-export-report.json
    systemctl --user enable --now $DAEMON_UNIT
+   until $LEGACY daemon status | grep -q 'standby'; do sleep 1; done
+   $LEGACY daemon status
    $LEGACY audit verify
    rm ~/.cerberus/standby
    systemctl --user enable --now $CONSOLE_UNIT
    ```
+
+### R-A. A second attempt after a rollback
+
+After R-D or R-DE the window can be run again from D2. The first attempt's data directory is moved aside (D4, or here
+if new is already stopped), but the keychain still holds the first attempt's audit anchor item for `$DATA/audit`
+(service `cerberus-audit-anchor`): moving a directory does not move a keychain item. `migrate-from` refuses a
+different item there by default. On the retry, name that one item with `--replace-stale-anchor`: it is replaced only
+when the account is exactly the run's `$DATA/audit` and `$DATA` is absent or empty, so no chain still anchored there
+can be orphaned; the report records the replaced head (`audit.replaced_stale_anchor`, seq and hash), and a failed run
+puts the item back. Nothing else in the keychain is touched (old's anchor, under `~/.cerberus/audit`, is read only).
+
+```sh
+test ! -e $DATA
+$NEW migrate-from --old-home $SNAP/cerberus-home --old-db $SNAP/main.db --manifest $SNAP/d3-manifest.json --replace-stale-anchor $DATA/audit -o json > $RB/d5-migrate-report.json
+jq '.audit.replaced_stale_anchor, .result' $RB/d5-migrate-report.json
+```
+
+`$SNAP` is the second window's own snapshot (D3 again), and `$RB` its own rollback directory.
+
+- **Expect:** `test` succeeds (D4 moved the first attempt's data aside); the report shows the replaced head and
+  `migrated`; then D5b onwards as in the first attempt (D6 creates the owner again on the new data directory).
+- **Stop if:** any other refusal, or the replaced account is not `$DATA/audit`.
 
 ### R-X. `export-legacy` crashed mid-append [item 15]
 
@@ -1016,12 +1097,13 @@ After F, read `$SHADOW_UNIT` as `$DAEMON_UNIT`, drop the old-socket check in V2,
 curl -s -o /dev/null -w '%{http_code}\n' $API/healthz
 curl -s -o /dev/null -w '%{http_code}\n' https://<public-name>/healthz
 curl -s https://<public-name>/api/setup
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<public-name>/api/setup
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' https://<public-name>/api/setup
 ```
 
 Then sign in at `https://<public-name>/` in a browser and read the session cookie's flags.
 
-- **Expect:** 200, 200; `setup_required: false`; 403; the cookie is `HttpOnly`, `Secure` and `SameSite`, set through the
+- **Expect:** 200, 200; `setup_required: false`; 403 `setup_offline` (a POST with no JSON body is 400
+  `invalid_request` since the Substrate pin of 2026-11-30, so the check sends `{}`); the cookie is `HttpOnly`, `Secure` and `SameSite`, set through the
   public name (never loopback alone).
 
 ### V2. Refusals
@@ -1038,7 +1120,8 @@ curl -s --unix-socket ~/.cerberus/cerberus.sock -X POST http://localhost/resourc
 
 Before `audit tail`, make one read through a `cerberus mcp` stdio child (any MCP host's `cerberus_resource_list`).
 
-- **Expect:** 401; 403 (the sysop key lacks `cerberus.admin`); 403; 403; 403; the stdio read recorded with channel
+- **Expect:** 401; 403 (the sysop key lacks `cerberus.admin`); 403 `host_not_allowed` (the Host check, D5c); 403;
+  403; the stdio read recorded with channel
   `mcp_stdio`; old's socket answers the standby error naming the new CLI.
 
 ### V3. Same resources, same pause set, nothing changed
@@ -1048,7 +1131,8 @@ $NEW resource list -o json > $RB/v3-resource-list.json
 diff <(jq -S 'map({id,status,operator_stopped})' $RB/d1-resource-list.json) <(jq -S 'map({id,status,operator_stopped})' $RB/v3-resource-list.json)
 ```
 
-- **Expect:** equal to the D1 list (less the D1 pauses, which show `operator_stopped`); no resource reported as changed;
+- **Expect:** equal to the D1 list (less the D1 pauses, which show `operator_stopped`: new reports the pause marks as
+  old does, `legacy-routes.md` 6.3); no resource reported as changed;
   no unit rewritten, no restart.
 
 ### V4. One owner-chosen write
@@ -1113,11 +1197,11 @@ $NEW resource list -o json > $RB/v9-resource-list.json
 
 ```sh
 $LEGACY resource stop cerberus-substrate --ack
-journalctl --user -u $SHADOW_UNIT -n 50 --no-pager
+tail -n 50 ~/.cerberus/apps/cerberus/cerberus-substrate/logs/stderr.log
 $LEGACY resource apply cerberus-substrate --ack
 ```
 
-After F: `systemctl --user restart $DAEMON_UNIT`.
+After F: `systemctl --user restart $DAEMON_UNIT`, and read `~/.cerberus/logs/systemd-stderr.log` (F3).
 
 - **Expect:** new stops within its grace in the plan 4.4 order; no workload unit restarted (`ActiveEnterTimestamp`
   unchanged); new back and healthy.

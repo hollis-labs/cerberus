@@ -380,6 +380,11 @@ func TestCutoverRunbookCommandsExist(t *testing.T) {
 		if (c.prog == "$NEW" || c.prog == "$LEGACY") && len(c.words) >= 2 && c.words[0] == "register" && !placeholderChecked(blocks, c.line, c.words[1]) {
 			t.Errorf("%s: no `! grep -q '<OLD_DAEMON_PATH>' %s` precedes this register in its block (runbook O8)", where, c.words[1])
 		}
+		// Old's register does not check a PATH entry; new's validate refuses one that is not
+		// absolute (an unfilled placeholder), so it precedes every register in its block.
+		if (c.prog == "$NEW" || c.prog == "$LEGACY") && len(c.words) >= 2 && c.words[0] == "register" && !newValidated(blocks, c.line, c.words[1]) {
+			t.Errorf("%s: no `$NEW validate %s` precedes this register in its block", where, c.words[1])
+		}
 		switch c.prog {
 		case "cerberus":
 			t.Errorf("%s: a bare `cerberus` runs whichever build is on PATH; write $NEW or $LEGACY", where)
@@ -552,6 +557,23 @@ func placeholderChecked(blocks []rbBlock, n int, file string) bool {
 		for _, l := range b.lines[:n-b.start] {
 			for _, seg := range shellSegments(l) {
 				if len(seg) == 5 && seg[0] == "!" && seg[1] == "grep" && seg[2] == "-q" && seg[3] == "<OLD_DAEMON_PATH>" && seg[4] == file {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// newValidated reports whether `$NEW validate <file>` precedes runbook line n in n's block.
+func newValidated(blocks []rbBlock, n int, file string) bool {
+	for _, b := range blocks {
+		if n < b.start || n >= b.start+len(b.lines) {
+			continue
+		}
+		for _, l := range b.lines[:n-b.start] {
+			for _, seg := range shellSegments(l) {
+				if len(seg) == 3 && seg[0] == "$NEW" && seg[1] == "validate" && seg[2] == file {
 					return true
 				}
 			}

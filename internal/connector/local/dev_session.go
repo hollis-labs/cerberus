@@ -254,8 +254,16 @@ func (s *devSession) ownedPID() (int, error) {
 	return 0, fmt.Errorf("refusing to adopt pid %d for %q: process identity differs from the recorded launch", pid, s.id)
 }
 
+// processStartIdentity is ps's lstart for pid: the identity a launch records (process_start)
+// and adoption compares. ps is resolved on PATH and then in the usual system directories, as
+// the systemd tools are (resolveSystemTool): the daemon's PATH is the unit's, not the
+// operator's, and without ps no launch records an identity and every session reads unknown.
 func processStartIdentity(pid int) string {
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output() //nolint:gosec // numeric PID only; no command or environment is read
+	ps, err := resolveSystemTool("ps")
+	if err != nil {
+		return ""
+	}
+	out, err := exec.Command(ps, "-p", strconv.Itoa(pid), "-o", "lstart=").Output() //nolint:gosec // ps resolved from PATH or a system directory; numeric PID only; no command or environment is read
 	if err != nil {
 		return ""
 	}

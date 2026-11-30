@@ -24,7 +24,7 @@ import (
 // then creates the data directory and the database itself, atomically (built in <data>.partial
 // and renamed into place). A server started afterwards finds the database already migrated.
 func (c *cerberus) migrateFromCmd() *cobra.Command {
-	var oldHome, oldDB, manifestPath, account, output string
+	var oldHome, oldDB, manifestPath, account, output, replaceAnchor string
 	cmd := &cobra.Command{
 		Use:   "migrate-from",
 		Short: "Import the old build's state from a snapshot of ~/.cerberus and a backup of main.db",
@@ -40,6 +40,11 @@ func (c *cerberus) migrateFromCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if replaceAnchor != "" {
+				if o.ReplaceStaleAnchor, err = filepath.Abs(replaceAnchor); err != nil {
+					return err
+				}
+			}
 			rep, runErr := legacyimport.Run(cmd.Context(), o)
 			if output == outputJSON {
 				_ = rep.WriteJSON(cmd.OutOrStdout())
@@ -53,6 +58,7 @@ func (c *cerberus) migrateFromCmd() *cobra.Command {
 	cmd.Flags().StringVar(&oldDB, "old-db", "", "the .backup of the old main.db (required)")
 	cmd.Flags().StringVar(&manifestPath, "manifest", "", "the D3 manifest the snapshot must match (kept in <data>/migration)")
 	cmd.Flags().StringVar(&account, "old-anchor-account", "", "the keychain account of the old audit anchor (default $HOME/.cerberus/audit, the live tree's audit dir)")
+	cmd.Flags().StringVar(&replaceAnchor, "replace-stale-anchor", "", "replace the keychain's audit anchor item for this account, which must be <data>/audit, left by a previous attempt whose data directory was moved aside (refused otherwise)")
 	cmd.Flags().StringVarP(&output, "output", "o", outputText, "output format: text|json")
 	_ = cmd.MarkFlagRequired("old-home")
 	_ = cmd.MarkFlagRequired("old-db")

@@ -25,8 +25,10 @@ import (
 	"github.com/hollis-labs/cerberus/internal/domain"
 	"github.com/hollis-labs/cerberus/internal/gate"
 	"github.com/hollis-labs/cerberus/internal/opsref"
+	"github.com/hollis-labs/cerberus/internal/pausectl"
 	"github.com/hollis-labs/cerberus/internal/redact"
 	"github.com/hollis-labs/cerberus/internal/settings"
+	"github.com/hollis-labs/cerberus/internal/storage"
 )
 
 // Verbs are the mutations the supervision lane serves in supervise mode, the old build's six.
@@ -47,6 +49,10 @@ type Options struct {
 	Runner localconn.CommandRunner
 	// SelfID is the resource this process runs as; empty when it has none.
 	SelfID string
+	// AdoptRoot is the old build's tree adopted in place (settings adopt_root). In observe mode
+	// the operator's pause marks are old's files there (paused, paused.<id>), read, never
+	// written.
+	AdoptRoot string
 
 	// Supervise mode only.
 
@@ -141,6 +147,18 @@ func New(o Options) (*Service, error) {
 
 // Mode is the lane's mode.
 func (s *Service) Mode() settings.Mode { return s.o.Mode }
+
+// OperatorStopped reports the operator's pause mark on id, the old build's operator_stopped.
+// In supervise mode it is the class A store's pause state (migrated from old's marks, written by
+// stop and apply here); in observe mode, where old still owns the pause, it is old's marks in
+// the adopted root, read only. A read error reports no mark.
+func (s *Service) OperatorStopped(ctx context.Context, id string) bool {
+	if s.o.Mode == settings.ModeSupervise && s.o.Store != nil {
+		p, err := storage.Paused(ctx, s.o.Store, id)
+		return err == nil && p
+	}
+	return pausectl.IsServicePausedIn(s.o.AdoptRoot, id)
+}
 
 // Status is one resource as observed.
 type Status struct {

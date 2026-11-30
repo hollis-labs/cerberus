@@ -384,3 +384,66 @@ func TestKeyGuardReservesChannelKeyNames(t *testing.T) {
 		t.Errorf("an unreadable key list: %d %s, want 500", rec.Code, rec.Body.String())
 	}
 }
+
+// pausedObserver is fixedObserver with the operator's pause marks on the ids in paused.
+type pausedObserver struct{ paused map[string]bool }
+
+func (p pausedObserver) Observe(ctx context.Context, r config.ResourceDef) Observation {
+	obs := fixedObserver{}.Observe(ctx, r)
+	obs.OperatorStopped = p.paused[r.ID]
+	return obs
+}
+
+// operator_stopped is the observation's pause mark, set as the old build set it: on every locally
+// supervised resource in L1, L2, L3 and the health rows, true or absent; a handle (ssh, docker)
+// never carries it.
+func TestOperatorStoppedFollowsThePauseMark(t *testing.T) {
+	obs := pausedObserver{paused: map[string]bool{}}
+	a, err := New(Options{
+		Resources: func() ([]config.ResourceDef, error) { return fixture(), nil },
+		Observer:  obs,
+		Hosts:     FileHosts{HostsPath: filepath.Join(t.TempDir(), "hosts.yaml"), StatePath: filepath.Join(t.TempDir(), "hosts.json")},
+		Home:      t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a.Mux()
+	stopped := func() map[string]bool {
+		t.Helper()
+		code, body := do(t, h, "GET", "/api/resources", nil)
+		var list []map[string]any
+		if code != 200 || json.Unmarshal([]byte(body), &list) != nil {
+			t.Fatalf("GET /api/resources = %d %s", code, body)
+		}
+		out := map[string]bool{}
+		for _, row := range list {
+			if row["operator_stopped"] == true {
+				out[row["id"].(string)] = true
+			}
+		}
+		return out
+	}
+	if got := stopped(); len(got) != 0 {
+		t.Fatalf("no mark: operator_stopped on %v", got)
+	}
+	obs.paused["dev"] = true
+	if got := stopped(); len(got) != 1 || !got["dev"] {
+		t.Fatalf("dev paused: operator_stopped on %v, want [dev]", got)
+	}
+	for _, p := range []string{"/api/resources/dev/status", "/api/resources/dev/inspect"} {
+		if code, body := do(t, h, "GET", p, nil); code != 200 || !strings.Contains(body, `"operator_stopped":true`) {
+			t.Fatalf("GET %s = %d %s", p, code, body)
+		}
+	}
+	if code, body := do(t, h, "GET", "/api/resources/web/status", nil); code != 200 || strings.Contains(body, `"operator_stopped"`) {
+		t.Fatalf("an unpaused resource carries operator_stopped = %d %s", code, body)
+	}
+	if code, body := do(t, h, "GET", "/api/health?resource_id=dev", nil); code != 200 || !strings.Contains(body, `"operator_stopped":true`) {
+		t.Fatalf("health = %d %s", code, body)
+	}
+	obs.paused["box"] = true
+	if got := stopped(); len(got) != 1 || got["box"] {
+		t.Fatalf("a handle carries operator_stopped: %v", got)
+	}
+}

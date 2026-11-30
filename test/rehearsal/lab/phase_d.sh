@@ -50,6 +50,11 @@ c1_shadow() {
   old_daemon_path > "$RB/a4-old-daemon-path.txt"
   sed "s#<OLD_DAEMON_PATH>#$(cat "$RB/a4-old-daemon-path.txt")#" "$RH_HARNESS/fixtures/deploy/cerberus-substrate.cerberus.yaml" > "$desc"
   check "C1: no placeholder left in the registered descriptor" fails grep -q '<OLD_DAEMON_PATH>' "$desc"
+  # New's validate refuses the unfilled descriptor (a PATH entry that is not absolute); old's
+  # register does not check it, so the runbook runs both guards before it.
+  check "C1: new's validate refuses the descriptor with the placeholder left" fails NEWC validate "$RH_HARNESS/fixtures/deploy/cerberus-substrate.cerberus.yaml"
+  NEWC validate "$desc" && _rc=0 || _rc=$?
+  check "C1: new's validate accepts the filled descriptor" test $_rc -eq 0
   umask 077
   printf 'cerberus:\n  mode: observe\n  self_resource_id: cerberus-substrate\n' > "$OVERRIDE"
   chmod 0600 "$OVERRIDE"
@@ -57,16 +62,14 @@ c1_shadow() {
   check "no registry owner cerberus-substrate before" fails grep -q '"cerberus-substrate"' "$RB/c1-registry.json"
   LEG validate "$desc"
   LEG register "$desc"
+  # Runbook C1: the shadow's read key (C3) needs an owner in the observe data dir: a throwaway
+  # owner with a random password nobody keeps, before the apply (moved aside with the dir at D4).
+  head -c 24 /dev/urandom | base64 | NEWC identity setup --username shadow-owner && _rc=0 || _rc=$?
+  check "C1: a throwaway owner in the observe data dir" test $_rc -eq 0
+  NEWC identity key create --name shadow-read --scope cerberus.read --out "$RB/shadow-read.key" && _rc=0 || _rc=$?
+  check "C1: the shadow read key" test $_rc -eq 0
   # The owner at a terminal (an unlabeled target is production; as a person it is shadow).
   LEGTTY resource apply cerberus-substrate --ack
-  # Runbook C3 mints the shadow's read key in the observe data dir, but `identity key create`
-  # refuses without an owner ("no owner yet; run setup first") and C1 stops if an owner exists.
-  # The rehearsal creates a throwaway owner there (it is moved aside with the dir at D4).
-  if ! NEWC identity key create --name shadow-read --scope cerberus.read --out "$RB/shadow-read.key"; then
-    echo "RUNBOOK-GAP C3: key create needs an owner; creating a throwaway owner in the observe data dir"
-    printf '%s\n' "observe-$RANDOM-$RANDOM" | NEWC identity setup --username shadow-owner
-    NEWC identity key create --name shadow-read --scope cerberus.read --out "$RB/shadow-read.key"
-  fi
   check "new answers health on 4786" wait_health 60
   curl -fsS "$API/healthz"; echo
   unit_log "$SHADOW_UNIT" > "$RB/c2-journal.txt"
@@ -85,12 +88,10 @@ c3_soak() {
   cat "$RB/c3-diff.txt"
   check "C3: new's ids and statuses equal old's (dev sessions learned at D7)" test ! -s "$RB/c3-diff.txt"
   local pid; pid="$(live systemctl --user show -p MainPID --value "$SHADOW_UNIT")"
-  lsof -p "$pid" 2>/dev/null | grep -E '\.cerberus|cerberus/workspaces' > "$RB/c3-lsof.txt" || true
+  # Runbook C3's line: the unit's own stdout.log and stderr.log (fds 1 and 2) are filtered out.
+  lsof -p "$pid" 2>/dev/null | grep -E '\.cerberus|cerberus/workspaces' | grep -v -E '/apps/cerberus/cerberus-substrate/logs/std(out|err)\.log$' > "$RB/c3-lsof.txt" || true
   cat "$RB/c3-lsof.txt"
-  # The unit's own stdout and stderr are files under ~/.cerberus/apps/<project>/<id>/logs that
-  # systemd opens for append (fds 1 and 2): the runbook's C3 lsof line matches them too.
-  check "C3: new holds no old file open for writing (besides its unit's own log files)" \
-    fails grep -E -v '/apps/cerberus/cerberus-substrate/logs/std(out|err)\.log$' <(grep -E ' [0-9]+[uw] ' "$RB/c3-lsof.txt")
+  check "C3: new holds no old file open for writing" fails grep -E ' [0-9]+[uw] ' "$RB/c3-lsof.txt"
   check "C3: no child process of new" test -z "$(ps --ppid "$pid" -o pid= 2>/dev/null)"
 }
 
@@ -185,10 +186,11 @@ d4_stop_shadow() { # data-aside-name
   check "D4: the stop went to the standby chain" grep -q cerberus-substrate <<< "$(cat "$OLD_TREE"/standby.d/audit/*.jsonl 2>/dev/null)"
 }
 
-d5_migrate() { # snapdir
+d5_migrate() { # snapdir [extra migrate-from flags]
   local snap=${1:-$SNAP} t0 t1 rc
+  shift || true
   t0=$(date +%s.%N)
-  NEWC migrate-from --old-home "$snap/cerberus-home" --old-db "$snap/main.db" --manifest "$snap/d3-manifest.json" -o json > "$RB/d5-migrate-report.json" && _rc=0 || _rc=$?
+  NEWC migrate-from --old-home "$snap/cerberus-home" --old-db "$snap/main.db" --manifest "$snap/d3-manifest.json" "$@" -o json > "$RB/d5-migrate-report.json" && _rc=0 || _rc=$?
   rc=$_rc; t1=$(date +%s.%N)
   metric d5.migrate_seconds "$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')"
   jq '{result, source_unchanged, refusals, warnings}' "$RB/d5-migrate-report.json"
@@ -227,23 +229,23 @@ d7_handover() {
   unit_log "$SHADOW_UNIT" > "$RB/d7-journal.txt"
   grep -E 'cerberus supervision|plugin|host monitor|refus' "$RB/d7-journal.txt" | tail -20 || true
   check "D7: new runs in supervise mode as cerberus-substrate" grep -q "mode=supervise.*self=cerberus-substrate" "$RB/d7-journal.txt"
+  # Runbook D7: new's first monitor pass starts the auto_restart sessions itself; apply only the
+  # listed sessions not running yet, then check the state (not the apply's answer).
   local id
-  # New's first monitor pass may already have started an auto_restart session; its apply then
-  # answers "already running" (recorded), and the session must be running either way.
-  for id in $(jq -r '.sessions[]' "$OLD_TREE/standby.d/sessions.json"); do
-    local out; out="$(NEWC resource apply "$id" --ack 2>&1)" && _rc=0 || _rc=$?
-    echo "$out"
-    if [ $_rc -ne 0 ] && grep -q 'already running' <<< "$out"; then
-      echo "RUNBOOK-GAP D7: $id was already started by new's first monitor pass; apply answered: already running"
-      _rc=0
-    fi
-    check "D7: session $id applied under new (or already started by its monitor)" test $_rc -eq 0
+  jq -r '.sessions[]' "$OLD_TREE/standby.d/sessions.json" | sort > "$RB/d7-sessions.txt"
+  NEWC resource list -o json > "$RB/d7-before-apply.json"
+  jq -r '.[] | select(.status=="running") | .id' "$RB/d7-before-apply.json" | sort | comm -23 "$RB/d7-sessions.txt" - > "$RB/d7-to-apply.txt"
+  echo "D7: listed $(tr '\n' ' ' < "$RB/d7-sessions.txt"); to apply: $(tr '\n' ' ' < "$RB/d7-to-apply.txt")"
+  while read -r id; do NEWC resource apply "$id" --ack || true; done < "$RB/d7-to-apply.txt"
+  local i missing
+  for i in $(seq 1 30); do
+    NEWC resource list -o json > "$RB/d7-resource-list.json"
+    missing="$(jq -r '.[] | select(.status=="running") | .id' "$RB/d7-resource-list.json" | sort | comm -23 <(cat "$RB/d7-sessions.txt" "$RB/d1-reviewed-unpaused.txt" 2>/dev/null | sort -u) -)"
+    [ -z "$missing" ] && break
+    sleep 1
   done
-  sleep 3
-  NEWC resource list -o json > "$RB/d7-resource-list.json"
-  for id in $(jq -r '.sessions[]' "$OLD_TREE/standby.d/sessions.json"); do
-    check "D7: session $id runs under new" test "$(jq -r --arg id "$id" '.[] | select(.id==$id) | .status' "$RB/d7-resource-list.json")" = running
-  done
+  echo "D7: not running after ${i}s: [${missing}]"
+  check "D7: every session in sessions.json and every D1b session left unpaused runs under new" test -z "$missing"
 }
 
 d8_cli() {
@@ -261,13 +263,14 @@ v_checks() {
   check "V1: /healthz 200" test "$(curl -s -o /dev/null -w '%{http_code}' "$API/healthz")" = 200
   curl -s "$API/api/setup" | tee "$RB/v1-setup.json"; echo
   check "V1: setup_required false" test "$(jq -r .setup_required "$RB/v1-setup.json")" = false
-  check "V1: POST /api/setup 403" test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/setup")" = 403
+  check "V1: POST /api/setup 403" test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$API/api/setup")" = 403
   check "V2: no credential 401" test "$(curl -s -o /dev/null -w '%{http_code}' "$API/api/resources")" = 401
   check "V2: sysop key without admin on remove 403" \
     test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $sysop" "$API/api/resources/amber-api/remove")" = 403
   code="$(curl -s -o "$RB/v2-host.txt" -w '%{http_code}' -H 'Host: unknown.invalid' -H "Authorization: Bearer $cli" "$API/api/resources")"
   echo "unknown Host: $code $(head -c 200 "$RB/v2-host.txt")"
   check "V2: unknown Host 403" test "$code" = 403
+  check "V2: the refusal is host_not_allowed" grep -q host_not_allowed "$RB/v2-host.txt"
   check "V2: cerberus-cli key on decide 403" \
     test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $cli" "$API/api/approvals/apr_000000000000/decide")" = 403
   check "V2: cerberus-mcp key on decide 403" \
@@ -363,15 +366,22 @@ f_window2() {
   echo cerberus-substrate > "$OLD_TREE/standby"
   local i; for i in $(seq 1 30); do LEG daemon status 2>/dev/null | grep -q standby && break; sleep 1; done
   check "W2: old in standby" grep -q cerberus-substrate <<< "$(LEG daemon status)"
-  # The window-1 data dir's audit anchor is still in the keyring under $DATA/audit, and
-  # migrate-from refuses an existing new anchor: it is saved and cleared, as an operator would have to.
+  # Runbook R-A: the window-1 data dir's audit anchor item is still in the keyring under
+  # $DATA/audit (moving the dir does not move it); migrate-from replaces exactly that item when
+  # --replace-stale-anchor names it, and refuses it without the option.
   live secret-tool lookup service cerberus-audit-anchor username "$DATA/audit" > "$RB2/window1-new-anchor.json" 2>/dev/null || true
-  [ -s "$RB2/window1-new-anchor.json" ] && echo "RUNBOOK-GAP re-attempt: moving \$DATA aside leaves new's anchor item (cerberus-audit-anchor, account \$DATA/audit) in the keyring, and migrate-from refuses an existing new anchor"
-  live secret-tool clear service cerberus-audit-anchor username "$DATA/audit" || true
+  check "R-A: window 1's anchor item is still under \$DATA/audit" test -s "$RB2/window1-new-anchor.json"
   d3_snapshot "$SNAP2"
   LEG resource status cerberus-substrate | grep -qw running && LEG resource stop cerberus-substrate --ack
   local RB_SAVE=$RB; RB=$RB2
-  d5_migrate "$SNAP2"
+  NEWC migrate-from --old-home "$SNAP2/cerberus-home" --old-db "$SNAP2/main.db" --manifest "$SNAP2/d3-manifest.json" -o json > "$RB2/ra-without-option.json" && _rc=0 || _rc=$?
+  check "R-A: without the option, migrate-from refuses the stale anchor and names the option" \
+    test $_rc -ne 0 -a "$(jq -r '.refusals | join(" ") | test("--replace-stale-anchor")' "$RB2/ra-without-option.json")" = true
+  check "R-A: the refused run left no data dir" test ! -e "$DATA"
+  d5_migrate "$SNAP2" --replace-stale-anchor "$DATA/audit"
+  jq '.audit.replaced_stale_anchor' "$RB2/d5-migrate-report.json"
+  check "R-A: the report names the replaced stale anchor" \
+    test "$(jq -r '.audit.replaced_stale_anchor.seq' "$RB2/d5-migrate-report.json")" = "$(jq -r .seq "$RB2/window1-new-anchor.json")"
   d6_identity
   d7_handover
   d8_cli
@@ -386,6 +396,7 @@ f1_retire() {
 
 f2_archive() {
   mkdir -p "$RB2/old-tree-archive"
+  check "F2: old's daemon is inactive before the move" test "$(live systemctl --user is-active "$DAEMON_UNIT")" != active
   mv "$OLD_TREE/standby.d" "$RB2/old-tree-archive/standby.d"
   NEWC import-standby --from "$RB2/old-tree-archive/standby.d" -o json > "$RB2/f2-import-standby.json" && _rc=0 || _rc=$?
   check "F2: import-standby" test $_rc -eq 0

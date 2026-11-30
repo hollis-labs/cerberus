@@ -41,8 +41,10 @@ resources:
         # daemon PATH from before phase B, for the toolchain directories plugins and dev sessions
         # (which inherit this process's PATH) resolve through. The PATH written into workload units
         # is cerberus.unit_path in the override, not this one (runbook O8). The old PATH is private:
-        # runbook A4 captures it and C1/F3 fill the registered copy, which is refused while the
-        # placeholder is left. Only a leading ~/ is expanded.
+        # runbook A4 captures it and C1/F3 fill the registered copy. While the placeholder is left,
+        # new's `register` and `validate <path>` refuse the file (every PATH entry must be absolute);
+        # old's `register` does not check, so the runbook's `! grep -q` guard precedes it (C1).
+        # Only a leading ~/ is expanded.
         PATH: ~/.local/libexec/cerberus-substrate:<OLD_DAEMON_PATH>
         SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
         CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate

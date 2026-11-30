@@ -15,7 +15,7 @@ type laneObserver struct{ lane *supervise.Service }
 // Observe reports the lane's observation of r.
 func (o laneObserver) Observe(ctx context.Context, r config.ResourceDef) api.Observation {
 	st := o.lane.Observe(ctx, &r)
-	obs := api.Observation{State: string(st.State), Unit: st.Unit, Detail: st.Detail}
+	obs := api.Observation{State: string(st.State), Unit: st.Unit, Detail: st.Detail, OperatorStopped: o.lane.OperatorStopped(ctx, r.ID)}
 	if rec := st.Systemd; rec != nil {
 		obs.Systemd = &api.SystemdDetail{
 			LoadState: rec.LoadState, ActiveState: rec.ActiveState, SubState: rec.SubState,

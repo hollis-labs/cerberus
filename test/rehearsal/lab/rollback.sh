@@ -87,7 +87,8 @@ rde3_export() {
 
 rde4_verify() {
   live systemctl --user start "$DAEMON_UNIT"
-  local i; for i in $(seq 1 30); do LEG daemon status 2>/dev/null | grep -q '"socket_ready": true' && break; sleep 1; done
+  # Runbook R-DE 4: wait for standby itself; it shows a moment after the socket answers.
+  local i; for i in $(seq 1 30); do LEG daemon status 2>/dev/null | grep -q standby && break; sleep 1; done
   LEG daemon status | tee "$RB/rde4-status.json"
   check "R-DE 4: old starts in standby" grep -q standby "$RB/rde4-status.json"
   LEG audit verify && _rc=0 || _rc=$?
@@ -184,7 +185,7 @@ rf_f() {
   jq '{result, old_daemon_lock, refusals, warnings}' "$RB2/rf-export-report.json" 2>/dev/null || tail -20 "$RB2/rf-export-report.json"
   check "R-F f: export-legacy exit 0" test $rc -eq 0
   live systemctl --user enable --now "$DAEMON_UNIT"
-  local i; for i in $(seq 1 30); do LEG daemon status 2>/dev/null | grep -q '"socket_ready": true' && break; sleep 1; done
+  local i; for i in $(seq 1 30); do LEG daemon status 2>/dev/null | grep -q standby && break; sleep 1; done
   LEG daemon status | tee "$RB2/rf-status.json"
   check "R-F f: old starts in standby (reads only: the flagged resource is gone)" grep -q standby "$RB2/rf-status.json"
   check "R-F f: the pre-written sessions.json was kept" cmp -s "$RB2/rf-prewritten-sessions.json" "$OLD_TREE/standby.d/sessions.json"
