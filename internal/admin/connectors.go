@@ -94,22 +94,31 @@ func (s *Service) Execute(ctx context.Context, args OperationArgs) (OperationRes
 		args.DryRun, args.ApprovalID, args.ConfirmedPlanHash, args.BreakGlass = true, "", "", nil
 	}
 	ctx = withResourceLookup(ctx, onceLookup(s.lookup()))
-	// The plan function reads the call's arguments through current: a plan request is shown
-	// with its local path as confined, as the old build showed it.
-	current := args
-	spec := s.specIn(ctx, args, &current)
+	// The plan function reads the call's arguments through current, and its local path through
+	// local: a plan is computed with the local path as confined, as the old build showed it,
+	// and that includes the plan the gate binds an approval to inside Begin. A path that cannot
+	// be confined leaves the plan nothing to read, so no preview stats or walks it.
+	current, local := args, ""
+	var confineErr, planErr error
+	spec := s.specIn(ctx, args, &planInput{args: &current, local: &local, err: &planErr})
+	if spec.Known {
+		var confined OperationArgs
+		if confined, local, confineErr = s.confineLocalPath(args, spec.Op); confineErr == nil {
+			args, current = confined, confined
+		} else {
+			planErr = redact.GuidanceWrap(confineErr, "%s is read and written only under the transfer root %s; name a path inside it",
+				localPathField, s.o.Paths.Transfers())
+		}
+	}
 	ctx = withCredentialScope(ctx, spec)
 	call, err := s.gate.Begin(ctx, spec)
 	if err != nil {
 		return OperationResult{}, err
 	}
-	if spec.Known {
-		confined, confineErr := s.confineLocalPath(args, spec.Op, call.Intent().Principal)
-		if confineErr != nil {
-			call.Finish(confineErr)
-			return OperationResult{}, scopeError(scope, confineErr)
-		}
-		args, current = confined, confined
+	if confineErr != nil {
+		refusal := s.confineRefusal(args, call.Intent().Principal, confineErr)
+		call.Finish(refusal)
+		return OperationResult{}, scopeError(scope, refusal)
 	}
 	if args.Plan {
 		shown, planErr := call.ShowPlan(ctx)
@@ -119,7 +128,7 @@ func (s *Service) Execute(ctx context.Context, args OperationArgs) (OperationRes
 		}
 		return OperationResult{Connector: args.Connector, Operation: args.Operation, Data: *shown}, nil
 	}
-	result, err := s.execute(call.WithTelemetry(ctx), args)
+	result, err := s.execute(call.WithTelemetry(ctx), args, local)
 	err = noCredentialRefusal(args, err)
 	if err == nil && call.EgressApplies() {
 		// Egress policy on what comes back (P4-4); a plugin's preview gets the same (M8).
@@ -132,6 +141,14 @@ func (s *Service) Execute(ctx context.Context, args OperationArgs) (OperationRes
 	}
 	call.Finish(err)
 	return result, scopeError(scope, err)
+}
+
+// planInput is what a call's plan function reads when it runs: the arguments, the local path
+// as confined, and the confinement's error, which refuses the plan.
+type planInput struct {
+	args  *OperationArgs
+	local *string
+	err   *error
 }
 
 // scopeError renders err through the request's scope, where the credentials resolved for the
@@ -154,15 +171,22 @@ func scopeError(scope *redact.Scope, err error) error {
 }
 
 // specIn is the call's gate spec, its target labels looked up through ctx's resource lookup.
-// planArgs, when set, is what the plan function reads at the time it runs.
-func (s *Service) specIn(ctx context.Context, args OperationArgs, planArgs *OperationArgs) gate.Spec {
+// in, when set, is what the plan function reads at the time it runs.
+func (s *Service) specIn(ctx context.Context, args OperationArgs, in *planInput) gate.Spec {
 	spec := gate.Spec{Connector: args.Connector, Operation: args.Operation, Config: args.Config, Acknowledged: args.Acknowledged,
 		DryRun: args.DryRun, Resources: s.lookupFor(ctx), ApprovalID: args.ApprovalID, PlanOnly: args.Plan,
 		ConfirmedPlanHash: args.ConfirmedPlanHash, BreakGlass: args.BreakGlass}
-	if planArgs == nil {
-		planArgs = &args
+	if in == nil {
+		var local string
+		var err error
+		in = &planInput{args: &args, local: &local, err: &err}
 	}
-	spec.Plan = func(ctx context.Context) (plan.Plan, error) { return s.planOperation(ctx, *planArgs) }
+	spec.Plan = func(ctx context.Context) (plan.Plan, error) {
+		if *in.err != nil {
+			return plan.Plan{}, *in.err
+		}
+		return s.planOperation(ctx, *in.args, *in.local)
+	}
 	loaded := s.plugins.Loaded(args.Connector)
 	if def, ok := s.definitionFor(args.Connector); ok {
 		spec.Op, spec.Known = def.Operation(args.Operation)
@@ -182,7 +206,8 @@ func (s *Service) specIn(ctx context.Context, args OperationArgs, planArgs *Oper
 	return spec
 }
 
-func (s *Service) execute(ctx context.Context, args OperationArgs) (OperationResult, error) {
+// local is the operation's local path as confineLocalPath resolved it, or empty.
+func (s *Service) execute(ctx context.Context, args OperationArgs, local string) (OperationResult, error) {
 	// The contract gate: declared, and the caller's config passes its key table, on the raw
 	// request, before a configured resource is merged in and before anything is resolved.
 	op, contractErr := s.declaredOperation(ctx, args)
@@ -190,11 +215,12 @@ func (s *Service) execute(ctx context.Context, args OperationArgs) (OperationRes
 		return OperationResult{}, contractErr
 	}
 	var err error
+	var sshTarget map[string]any
 	switch args.Connector {
 	case "ssh":
 		// An ssh target is always a configured resource; resolved first, so a dry run shows the
 		// target that would be used.
-		if args, err = s.resolveSSHTarget(ctx, args); err != nil {
+		if args, sshTarget, err = s.resolveSSHTarget(ctx, args); err != nil {
 			return OperationResult{}, err
 		}
 	case "docker":
@@ -203,7 +229,7 @@ func (s *Service) execute(ctx context.Context, args OperationArgs) (OperationRes
 		}
 	}
 	if args.DryRun {
-		if preview, ok, perr := s.dryRunPreview(args); ok || perr != nil {
+		if preview, ok, perr := s.dryRunPreview(args, local); ok || perr != nil {
 			if perr != nil {
 				return OperationResult{}, perr
 			}
@@ -242,7 +268,7 @@ func (s *Service) execute(ctx context.Context, args OperationArgs) (OperationRes
 	case "docker":
 		out, err = s.executeDocker(ctx, c, args)
 	case "ssh":
-		out, err = s.executeSSH(ctx, c, args)
+		out, err = s.executeSSH(ctx, c, args, sshTarget, local)
 	default:
 		err = codedErr(args, gate.CodeUnsupported, nil)
 	}
@@ -319,8 +345,9 @@ func (s *Service) definitionFor(id string) (contract.Definition, bool) {
 	return contract.Definition{}, false
 }
 
-// dryRunPreview is a built-in's host preview, where it has one.
-func (s *Service) dryRunPreview(args OperationArgs) (DryRunPreview, bool, error) {
+// dryRunPreview is a built-in's host preview, where it has one. local is the operation's local
+// path as confined; the preview reads no other.
+func (s *Service) dryRunPreview(args OperationArgs, local string) (DryRunPreview, bool, error) {
 	if args.Connector != "ssh" {
 		return DryRunPreview{}, false, nil
 	}
@@ -338,6 +365,15 @@ func (s *Service) dryRunPreview(args OperationArgs) (DryRunPreview, bool, error)
 		}
 		return v, nil
 	}
+	confinedLocal := func(local string) (string, error) {
+		if _, err := required("local_path"); err != nil {
+			return "", err
+		}
+		if local == "" {
+			return "", codedErr(args, gate.CodeInvalidArgs, redact.Guidance("local_path was not held to the transfer root, so it is not read; nothing was executed"))
+		}
+		return local, nil
+	}
 	switch args.Operation {
 	case "exec":
 		target, err := reach()
@@ -354,7 +390,7 @@ func (s *Service) dryRunPreview(args OperationArgs) (DryRunPreview, bool, error)
 		if err != nil {
 			return DryRunPreview{}, true, err
 		}
-		localPath, err := required("local_path")
+		localPath, err := confinedLocal(local)
 		if err != nil {
 			return DryRunPreview{}, true, err
 		}
@@ -382,7 +418,7 @@ func (s *Service) dryRunPreview(args OperationArgs) (DryRunPreview, bool, error)
 		if err != nil {
 			return DryRunPreview{}, true, err
 		}
-		localPath, err := required("local_path")
+		localPath, err := confinedLocal(local)
 		if err != nil {
 			return DryRunPreview{}, true, err
 		}
@@ -445,28 +481,36 @@ func (s *Service) executeDocker(ctx context.Context, c contract.Connector, args 
 	return OperationResult{}, codedErr(args, gate.CodeUnsupported, nil)
 }
 
-func (s *Service) executeSSH(ctx context.Context, c contract.Connector, args OperationArgs) (OperationResult, error) {
+// executeSSH runs an ssh operation. target is the configured resource's own config
+// (resolveSSHTarget), which the connector connects with; local is the local path as confined.
+// The caller's config supplies only the operation's own fields.
+func (s *Service) executeSSH(ctx context.Context, c contract.Connector, args OperationArgs, target map[string]any, local string) (OperationResult, error) {
 	ssh, ok := c.(*sshconn.Connector)
 	if !ok {
 		return OperationResult{}, codedErr(args, gate.CodeUnavailable, fmt.Errorf("registered connector has type %T", c))
 	}
+	if target == nil {
+		return OperationResult{}, codedErr(args, gate.CodeInvalidArgs, errors.New("id is required: pass a configured ssh resource id"))
+	}
 	res := resource.Resource{
-		ID:        stringFromConfig(args.Config, "id", "ssh"),
-		Name:      stringFromConfig(args.Config, "name", stringFromConfig(args.Config, "host", "ssh")),
+		ID:        stringFromConfig(target, "id", "ssh"),
+		Name:      stringFromConfig(target, "name", stringFromConfig(target, "host", "ssh")),
 		Type:      resource.Server,
 		Connector: "ssh",
-		Config:    args.Config,
+		Config:    target,
 	}
-	paths := func(first, second string) (string, string, error) {
-		a, err := requiredString(args.Config, first)
+	paths := func() (string, string, error) {
+		if _, err := requiredString(args.Config, "local_path"); err != nil {
+			return "", "", codedErr(args, gate.CodeInvalidArgs, err)
+		}
+		remote, err := requiredString(args.Config, "remote_path")
 		if err != nil {
 			return "", "", codedErr(args, gate.CodeInvalidArgs, err)
 		}
-		b, err := requiredString(args.Config, second)
-		if err != nil {
-			return "", "", codedErr(args, gate.CodeInvalidArgs, err)
+		if local == "" {
+			return "", "", codedErr(args, gate.CodeInvalidArgs, redact.Guidance("local_path was not held to the transfer root, so it is not used; nothing was transferred"))
 		}
-		return a, b, nil
+		return local, remote, nil
 	}
 	switch args.Operation {
 	case "status":
@@ -480,28 +524,28 @@ func (s *Service) executeSSH(ctx context.Context, c contract.Connector, args Ope
 		out, err := ssh.Exec(ctx, &res, command)
 		return result(args, out), err
 	case "put":
-		localPath, remotePath, err := paths("local_path", "remote_path")
+		localPath, remotePath, err := paths()
 		if err != nil {
 			return OperationResult{}, err
 		}
 		out, err := ssh.Put(ctx, &res, localPath, remotePath)
 		return result(args, out), err
 	case "get":
-		remotePath, localPath, err := paths("remote_path", "local_path")
+		localPath, remotePath, err := paths()
 		if err != nil {
 			return OperationResult{}, err
 		}
 		out, err := ssh.Get(ctx, &res, remotePath, localPath)
 		return result(args, out), err
 	case "put_dir":
-		localPath, remotePath, err := paths("local_path", "remote_path")
+		localPath, remotePath, err := paths()
 		if err != nil {
 			return OperationResult{}, err
 		}
 		out, err := ssh.PutDir(ctx, &res, localPath, remotePath)
 		return result(args, out), err
 	case "get_dir":
-		remotePath, localPath, err := paths("remote_path", "local_path")
+		localPath, remotePath, err := paths()
 		if err != nil {
 			return OperationResult{}, err
 		}

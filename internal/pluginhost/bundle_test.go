@@ -144,3 +144,50 @@ cerberus:
         input_schema: {type: object}
 `
 }
+
+// Commit moves only a bundle Stage put in the staging area, under an id and
+// digest that name a store directory; Discard removes only a staging
+// directory. A development install's staged bundle is its source directory,
+// which neither may move or delete, even when it is named like a staging one.
+func TestStoreMovesAndRemovesOnlyItsOwnStaging(t *testing.T) {
+	store := Store{Root: filepath.Join(t.TempDir(), "plugins")}
+	src := writeBundle(t, map[string]string{"plugin.yaml": minimalPluginYAML("x"), "bin/plugin": "binary"})
+	lookalike := filepath.Join(t.TempDir(), ".staging-mine")
+	if err := os.Rename(src, lookalike); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := Inspect(lookalike)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Discard(dev)
+	if _, err = os.Stat(filepath.Join(lookalike, "plugin.yaml")); err != nil {
+		t.Fatalf("Discard removed a source directory outside the store: %v", err)
+	}
+	if _, err = store.Commit(dev); err == nil {
+		t.Fatal("Commit moved a source directory outside the store")
+	}
+	if _, err = os.Stat(filepath.Join(lookalike, "plugin.yaml")); err != nil {
+		t.Fatalf("a refused Commit moved the source: %v", err)
+	}
+
+	staged, err := store.Stage(lookalike)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(s *Staged){
+		"a climbing id":       func(s *Staged) { s.Spec.ID = "../x" },
+		"a climbing digest":   func(s *Staged) { s.Digest = "sha256:../../x" },
+		"an absolute digest":  func(s *Staged) { s.Digest = "/tmp/x" },
+		"a staging lookalike": func(s *Staged) { s.Dir = filepath.Join(store.Root, ".staging-x", "..", "..", "elsewhere") },
+	} {
+		bad := *staged
+		mutate(&bad)
+		if _, err := store.Commit(&bad); err == nil {
+			t.Fatalf("Commit accepted %s", name)
+		}
+	}
+	if _, err := store.Commit(staged); err != nil {
+		t.Fatalf("the real staged copy: %v", err)
+	}
+}

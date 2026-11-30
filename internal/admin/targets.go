@@ -23,33 +23,39 @@ import (
 // resolveSSHTarget merges the configured resource's connection settings into an ssh
 // operation's config. The key table has already refused every field but the operation's own,
 // so the host, key and trust settings can only come from the resource.
-func (s *Service) resolveSSHTarget(ctx context.Context, args OperationArgs) (OperationArgs, error) {
+//
+// target is the resource's config alone, with its id and name: what the connector connects
+// with. It is built from the resource and never from the caller's config, so the key file and
+// known_hosts file the connector opens are the operator's, whatever a caller sends.
+func (s *Service) resolveSSHTarget(ctx context.Context, args OperationArgs) (resolved OperationArgs, target map[string]any, err error) {
 	lookup := s.lookupFor(ctx)
 	id := stringFromConfig(args.Config, "id", "")
 	if id == "" {
-		return args, codedErr(args, gate.CodeInvalidArgs, errors.New("id is required: pass a configured ssh resource id"))
+		return args, nil, codedErr(args, gate.CodeInvalidArgs, errors.New("id is required: pass a configured ssh resource id"))
 	}
 	if lookup == nil {
-		return args, codedErr(args, gate.CodeUnavailable, errors.New("no resource configuration is loaded, so ssh resource ids cannot be resolved"))
+		return args, nil, codedErr(args, gate.CodeUnavailable, errors.New("no resource configuration is loaded, so ssh resource ids cannot be resolved"))
 	}
 	def, ok := lookup(id)
 	if !ok {
-		return args, codedErr(args, gate.CodeInvalidArgs, fmt.Errorf("resource %q not found in the registry", id))
+		return args, nil, codedErr(args, gate.CodeInvalidArgs, fmt.Errorf("resource %q not found in the registry", id))
 	}
 	if def.Connector != "ssh" {
-		return args, codedErr(args, gate.CodeInvalidArgs, fmt.Errorf("resource %q uses connector %q, not ssh", id, def.Connector))
+		return args, nil, codedErr(args, gate.CodeInvalidArgs, fmt.Errorf("resource %q uses connector %q, not ssh", id, def.Connector))
 	}
+	target = make(map[string]any, len(def.Config)+2)
 	merged := make(map[string]any, len(def.Config)+len(args.Config)+2)
 	for key, value := range def.Config {
+		target[key] = value
 		merged[key] = value
 	}
 	for key, value := range args.Config {
 		merged[key] = value
 	}
-	merged["id"] = def.ID
-	merged["name"] = def.Name
+	target["id"], merged["id"] = def.ID, def.ID
+	target["name"], merged["name"] = def.Name, def.Name
 	args.Config = merged
-	return args, nil
+	return args, target, nil
 }
 
 // resolveDockerResource replaces `resource: <id>` with the configured docker resource's
@@ -141,33 +147,27 @@ func onceLookup(lookup func(string) (*config.ResourceDef, bool)) func(string) (*
 // localPathField is the input every local file transfer names its path by.
 const localPathField = "local_path"
 
-// confinedToTransferRoot is whether p's local paths are held to the transfer root: everyone
-// but a person at their own terminal, who this HTTP lane never serves.
-func confinedToTransferRoot(p audit.Principal) bool {
-	return p.Kind != string(gate.PrincipalHuman) || p.Via != gate.ViaCLI
-}
-
-// confineLocalPath holds args' local_path to the transfer root (<adopt_root>/transfers) for a
-// confined caller and an operation that touches local files, and rewrites it to the resolved
-// path (B3, CERB-GAP-850).
-func (s *Service) confineLocalPath(args OperationArgs, op contract.Operation, p audit.Principal) (OperationArgs, error) {
-	if op.LocalFS == contract.LocalFSNone || op.LocalFS == "" || !confinedToTransferRoot(p) {
-		return args, nil
+// confineLocalPath holds args' local_path to the transfer root (<adopt_root>/transfers) for an
+// operation that touches local files, and rewrites it to the resolved path (B3, CERB-GAP-850).
+// local is that resolved path: the only local path the operation may read or write, handed on
+// beside args rather than read back out of the caller's config. Every caller of this lane is
+// held to the root: the person at their own terminal the old build exempted never reaches it.
+// The error is unworded; confineRefusal words it for the caller.
+func (s *Service) confineLocalPath(args OperationArgs, op contract.Operation) (confined OperationArgs, local string, err error) {
+	if op.LocalFS == contract.LocalFSNone || op.LocalFS == "" {
+		return args, "", nil
 	}
 	raw, present := args.Config[localPathField]
 	if !present {
-		return args, nil
+		return args, "", nil
 	}
 	requested, ok := raw.(string)
 	if !ok || strings.TrimSpace(requested) == "" {
-		return args, nil // the key table refuses it
+		return args, "", nil // the key table refuses it
 	}
-	root := s.o.Paths.Transfers()
-	resolved, err := ConfineToRoot(root, requested)
+	resolved, err := ConfineToRoot(s.o.Paths.Transfers(), requested)
 	if err != nil {
-		return args, codedErr(args, gate.CodeInvalidArgs, redact.GuidanceWrap(err,
-			"%s from %s reads and writes local files only under the transfer root %s; name a path inside it (a relative path is taken from it)",
-			localPathField, callerWords(p), root))
+		return args, "", err
 	}
 	cfg := make(map[string]any, len(args.Config))
 	for k, v := range args.Config {
@@ -175,7 +175,14 @@ func (s *Service) confineLocalPath(args OperationArgs, op contract.Operation, p 
 	}
 	cfg[localPathField] = resolved
 	args.Config = cfg
-	return args, nil
+	return args, resolved, nil
+}
+
+// confineRefusal is a confinement error as the caller p is told it.
+func (s *Service) confineRefusal(args OperationArgs, p audit.Principal, err error) error {
+	return codedErr(args, gate.CodeInvalidArgs, redact.GuidanceWrap(err,
+		"%s from %s reads and writes local files only under the transfer root %s; name a path inside it (a relative path is taken from it)",
+		localPathField, callerWords(p), s.o.Paths.Transfers()))
 }
 
 func callerWords(p audit.Principal) string {
@@ -215,6 +222,11 @@ func ConfineToRoot(root, path string) (string, error) {
 		if rel, ok = within(filepath.Clean(root), path); !ok {
 			return "", errOutsideRoot
 		}
+	}
+	// within has already refused a rel that climbs out; IsLocal says so where the walk below
+	// uses it, so no component of rel can name a parent or an absolute path.
+	if !filepath.IsLocal(rel) {
+		return "", errOutsideRoot
 	}
 	cur := realRoot
 	parts := strings.Split(rel, string(filepath.Separator))

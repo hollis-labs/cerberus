@@ -139,8 +139,9 @@ func (s *brakeServer) ownerApproves(t *testing.T, id string) {
 	if err == nil || !strings.Contains(err.Error(), "403 user_required") {
 		t.Fatalf("the key approving its own request: %v", err)
 	}
+	was := *s.as
 	*s.as = theOwner
-	defer func() { *s.as = cliKey }()
+	defer func() { *s.as = was }()
 	if err = s.c.post(context.Background(), "/approvals/"+id+"/decide", gate.ApprovalDecisionArgs{Approve: true}, &decided); err != nil {
 		t.Fatal(err)
 	}

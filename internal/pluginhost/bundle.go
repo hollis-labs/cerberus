@@ -20,6 +20,10 @@ import (
 // storeID is what a plugin id must look like to name a store directory.
 var storeID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
+// storeDigest is what a bundle digest must look like to name a store
+// directory.
+var storeDigest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
 // A plugin bundle is the plugin's directory: plugin.yaml, its entrypoint and
 // whatever else it ships. The bundle digest covers all of it — every file's
 // relative path, executable bit and content — so an edited plugin.yaml (a
@@ -199,17 +203,26 @@ func inspectBundle(dir string) (*Staged, error) {
 // path. Committing a digest the store already holds keeps the stored copy
 // after checking it still matches.
 func (s Store) Commit(staged *Staged) (string, error) {
-	if !storeID.MatchString(staged.Spec.ID) {
-		return "", fmt.Errorf("plugin id %q cannot name a store directory: use lowercase letters, digits, '-' and '_'", staged.Spec.ID)
+	id, digest, dir := staged.Spec.ID, staged.Digest, staged.Dir
+	if !storeID.MatchString(id) {
+		return "", fmt.Errorf("plugin id %q cannot name a store directory: use lowercase letters, digits, '-' and '_'", id)
 	}
-	final := s.Path(staged.Spec.ID, staged.Digest)
+	if !storeDigest.MatchString(digest) {
+		return "", fmt.Errorf("plugin bundle digest %q cannot name a store directory", digest)
+	}
+	// Only a copy Stage made is moved into the store: never a development
+	// install's source directory, which a staged bundle from Inspect names.
+	if !s.isStaging(dir) {
+		return "", fmt.Errorf("plugin bundle %s is not staged in the plugin store; refusing to move it", dir)
+	}
+	final := filepath.Join(s.Root, id, strings.TrimPrefix(digest, "sha256:"))
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return "", fmt.Errorf("create plugin store: %w", err)
 	}
 	if _, err := os.Stat(final); err == nil {
 		existing, digestErr := BundleDigest(final)
-		if digestErr == nil && existing == staged.Digest {
-			_ = os.RemoveAll(staged.Dir)
+		if digestErr == nil && existing == digest {
+			_ = os.RemoveAll(dir)
 			return final, nil
 		}
 		// A stored copy that no longer matches its own name was altered;
@@ -218,17 +231,34 @@ func (s Store) Commit(staged *Staged) (string, error) {
 			return "", fmt.Errorf("replace altered plugin store copy: %w", err)
 		}
 	}
-	if err := os.Rename(staged.Dir, final); err != nil {
+	if err := os.Rename(dir, final); err != nil {
 		return "", fmt.Errorf("commit plugin bundle: %w", err)
 	}
 	return final, nil
 }
 
 // Discard removes a staged bundle that was not accepted.
+// Only a directory in the store's own staging area is removed: a
+// development install's staged bundle is its source directory, which is the
+// operator's, whatever it is called.
 func (s Store) Discard(staged *Staged) {
-	if staged != nil && strings.HasPrefix(filepath.Base(staged.Dir), ".staging-") {
-		_ = os.RemoveAll(staged.Dir)
+	if staged == nil {
+		return
 	}
+	if dir := staged.Dir; s.isStaging(dir) {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// isStaging reports whether dir is one of the store's staging directories,
+// <Root>/.staging-<suffix>: directly under Root, and nothing else.
+func (s Store) isStaging(dir string) bool {
+	if s.Root == "" || !filepath.IsAbs(s.Root) {
+		return false
+	}
+	prefix := filepath.Join(s.Root, ".staging-")
+	return strings.HasPrefix(dir, prefix) && len(dir) > len(prefix) && filepath.Clean(dir) == dir &&
+		filepath.Dir(dir) == filepath.Clean(s.Root)
 }
 
 // Path is where the bundle with this digest is stored.
@@ -258,6 +288,11 @@ func copyBundle(src, dst string) error {
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
+		}
+		// The walk only yields paths under src; a rel that is not local
+		// would put the copy outside dst.
+		if !filepath.IsLocal(rel) {
+			return fmt.Errorf("plugin bundle %s: %s is outside the bundle", src, filepath.ToSlash(rel))
 		}
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
