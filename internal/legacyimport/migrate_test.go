@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -252,10 +253,15 @@ func TestHostTablesAreTheOldRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tbl := range hostdump.Tables {
-		cols := tbl.ColumnList()
+		// The fixture predates main's 009/010: its rows compare with NULL there.
+		oldCols, perr := hostdump.Present(ctx, db, "old", tbl)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		cols, oldExprs := tbl.ColumnList(), tbl.Exprs(oldCols)
 		for _, q := range []string{
-			"SELECT COUNT(*) FROM (SELECT " + cols + " FROM main." + tbl.Name + " EXCEPT SELECT " + cols + " FROM old." + tbl.Name + ")",
-			"SELECT COUNT(*) FROM (SELECT " + cols + " FROM old." + tbl.Name + " EXCEPT SELECT " + cols + " FROM main." + tbl.Name + ")",
+			"SELECT COUNT(*) FROM (SELECT " + cols + " FROM main." + tbl.Name + " EXCEPT SELECT " + oldExprs + " FROM old." + tbl.Name + ")",
+			"SELECT COUNT(*) FROM (SELECT " + oldExprs + " FROM old." + tbl.Name + " EXCEPT SELECT " + cols + " FROM main." + tbl.Name + ")",
 		} {
 			var n int
 			if qerr := db.QueryRowContext(ctx, q).Scan(&n); qerr != nil || n != 0 {
@@ -689,5 +695,74 @@ func TestTheDatabaseIsOneCleanFile(t *testing.T) {
 		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != want || n == 0 {
 			t.Errorf("%s: %d rows in the file alone, want %d (%v)", table, n, want, err)
 		}
+	}
+}
+
+// An old main.db at main's migration 9 or 10 (#127, #128: nullable host_samples columns) imports
+// too: every row is carried with what those columns hold, values and NULLs alike, and the source
+// is unchanged. The fixture itself (at 8) imports with NULL there, as old's own migration leaves a
+// row from before the column.
+func TestAnOldDatabaseAtMigrationNineOrTenMigrates(t *testing.T) {
+	for _, c := range []struct {
+		top      int
+		versions []int
+		probeV   string
+	}{
+		{top: 8, versions: []int{1, 2, 3, 5, 6, 7, 8}},
+		{top: 9, versions: []int{1, 2, 3, 5, 6, 7, 8, 9}},
+		{top: 10, versions: []int{1, 2, 3, 5, 6, 7, 8, 9, 10}, probeV: "1"},
+	} {
+		t.Run(fmt.Sprint(c.top), func(t *testing.T) {
+			ctx := context.Background()
+			f := legacyimporttest.Materialize(t, t.TempDir())
+			if c.top > 8 {
+				legacyimporttest.UpgradeOldDB(t, f.OldDB, c.top)
+			}
+			rep, err := legacyimport.Run(ctx, options(f))
+			if err != nil {
+				var buf bytes.Buffer
+				_ = rep.WriteText(&buf)
+				t.Fatalf("migrate-from: %v\n%s", err, buf.String())
+			}
+			if !reflect.DeepEqual(rep.MainDB.SchemaVersions, c.versions) || !rep.SourceUnchanged {
+				t.Fatalf("versions %v, source unchanged %v", rep.MainDB.SchemaVersions, rep.SourceUnchanged)
+			}
+			if tr := rep.MainDB.Tables["host_samples"]; tr.Before != 120 || tr.After != 120 || tr.ExceptOldNew != 0 || tr.ExceptNewOld != 0 {
+				t.Fatalf("host_samples: %+v", tr)
+			}
+			db, err := hostdump.Open(f.DBPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			for _, host := range []string{"box-1", "box-2"} {
+				want := "|||" // every new column NULL
+				if c.top >= 9 && host == "box-1" {
+					want = "12.5|[{\"mount\":\"/\",\"used\":1024,\"total\":4096}]|0|" + c.probeV
+				}
+				var got string
+				var n int
+				q := `SELECT COUNT(*), COALESCE(MIN(COALESCE(cpu_percent, '') || '|' || COALESCE(mounts, '') || '|' || COALESCE(mem_available_unknown, '') || '|' || COALESCE(probe_version, '')), '')
+FROM host_samples WHERE host = ? GROUP BY COALESCE(cpu_percent, '') || '|' || COALESCE(mounts, '') || '|' || COALESCE(mem_available_unknown, '') || '|' || COALESCE(probe_version, '')`
+				rows, qerr := db.QueryContext(ctx, q, host)
+				if qerr != nil {
+					t.Fatal(qerr)
+				}
+				groups := 0
+				for rows.Next() {
+					groups++
+					if serr := rows.Scan(&n, &got); serr != nil {
+						t.Fatal(serr)
+					}
+				}
+				_ = rows.Close()
+				if groups != 1 || n != 60 || got != want {
+					t.Errorf("%s: %d value groups, %d rows of %q, want 60 of %q", host, groups, n, got, want)
+				}
+			}
+			if st, serr := hostdump.ReadState(ctx, db, ""); serr != nil || st.HostDumpSHA256 != rep.MainDB.HostDumpSHA256.Old {
+				t.Fatalf("the migrated rows' digest %s, the old backup's %s (%v)", st.HostDumpSHA256, rep.MainDB.HostDumpSHA256.Old, serr)
+			}
+		})
 	}
 }
