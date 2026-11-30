@@ -634,8 +634,9 @@ func TestAnErrorPrintsOnceAsMainsDid(t *testing.T) {
 		want  string
 		usage bool
 	}{
-		{[]string{"pipeline", "list"}, "Error: cerberus pipeline list: pending (slice 8b): ", false},
-		{[]string{"schedule", "list"}, "Error: cerberus schedule list: pending (slice 8b): ", false},
+		{[]string{"pipeline", "list"}, "Error: no API key at ", false},
+		{[]string{"schedule", "list"}, "Error: unavailable: cerberus schedule list: the scheduler is off in this Cerberus (cerberus.scheduler.enabled)", false},
+		{[]string{"connectors", "describe", "x"}, "Error: cerberus connectors describe: pending (no slice owns it yet): ", false},
 		{[]string{"resource", "list"}, "Error: no API key at ", false},
 		{[]string{"resource", "list", "--bogus"}, "Error: unknown flag: --bogus", true},
 		{[]string{"resource", "status"}, "Error: accepts 1 arg(s), received 0", true},
@@ -646,5 +647,10 @@ func TestAnErrorPrintsOnceAsMainsDid(t *testing.T) {
 			strings.Contains(out, "Usage:") != c.usage {
 			t.Errorf("%v: exit %d\n%s", c.args, code, out)
 		}
+	}
+	// An error a verb already wrote as JSON (schedule --json) is that one document, no Error: line.
+	code, out := runToExit(t, s, "schedule", "--json", "list")
+	if code != 1 || strings.Contains(out, "Error: ") || !strings.Contains(out, `{"error":{"code":"unavailable","message":"cerberus schedule list: the scheduler is off`) {
+		t.Errorf("schedule --json list: exit %d\n%s", code, out)
 	}
 }
