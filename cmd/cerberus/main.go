@@ -90,6 +90,7 @@ func rootCommand(ctx context.Context, c *cerberus) *cobra.Command {
 	rootCmd.Args = unknownCommand
 	rootCmd.AddCommand(serve, auditCmd(), c.mcpCmd(ctx))
 	rootCmd.AddCommand(c.readCommands()...)
+	rootCmd.AddCommand(deployCommand(func() (*apiClient, error) { return newAPIClient(c.app, c.home) }))
 	rootCmd.AddCommand(c.brakeCommands()...)
 	rootCmd.AddCommand(c.pluginCommands()...)
 	rootCmd.AddCommand(c.runSecretsCmd(), c.secretsCommand())

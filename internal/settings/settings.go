@@ -12,6 +12,7 @@
 //	  scheduler: {enabled: false, allow_existing: false}
 //	  event_export: {enabled: false, grace_seconds: 0, interval_seconds: 0, hub: false}
 //	  build: {install_after_build: true}  # the old config.yaml build block
+//	  ops: {enabled: false, endpoint: "", token_file: "", ..., map: {resources: {}, projects: {}}}
 //
 // install_root is adopted in place from the old build: the live resource units point their
 // ExecStart and log paths into it, so moving it would rewrite and restart every unit
@@ -32,6 +33,11 @@
 // successful build (the old config.yaml's build.install_after_build, default true). A resource's
 // own install_after_build and the CLI's --install-after-build override it.
 //
+// ops is the old events.yaml ops section, same keys (docs/ops-deploy-sink.md): posting each deploy
+// outcome to the Ops service, off unless ops.enabled, and the resource and project to Ops
+// identifier mapping, which applies whether or not posting is on. It does not depend on
+// event_export: the post observes the audit records the gate writes, in supervise mode only.
+//
 // connectors is the old connector-config.yaml as config keys, the same shape: each managed
 // plugin's declared fields, its MCP exposure and its limits (supervise mode, slice 7).
 //
@@ -50,6 +56,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/hollis-labs/cerberus/internal/config"
+	"github.com/hollis-labs/cerberus/internal/opsref"
 	"github.com/hollis-labs/cerberus/internal/pluginhost"
 )
 
@@ -103,6 +110,9 @@ type Settings struct {
 	EventExport EventExport
 	// Build is the build block.
 	Build Build
+	// Ops is the ops block: the Ops deploy sink (off unless enabled) and the identifier mapping.
+	// TokenFile is absolute when set.
+	Ops opsref.Settings
 	// Connectors is the managed plugins' settings, the old connector-config.yaml: never nil
 	// entries; SHA256 fingerprints the block as YAML, empty when unset.
 	Connectors pluginhost.ConnectorConfig
@@ -151,7 +161,7 @@ func Parse(raw any, home string) (Settings, error) {
 		block = m
 	}
 	known := map[string]bool{"install_root": true, "adopt_root": true, "mode": true, "self_resource_id": true, "cli_key_file": true, "mcp_key_file": true,
-		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true}
+		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true, "ops": true}
 	var unknown []string
 	for k := range block {
 		if !known[k] {
@@ -208,6 +218,14 @@ func Parse(raw any, home string) (Settings, error) {
 	}
 	if err = strict(block["build"], "build", &s.Build); err != nil {
 		return s, err
+	}
+	if err = strict(block["ops"], "ops", &s.Ops); err != nil {
+		return s, err
+	}
+	if s.Ops.TokenFile != "" {
+		if s.Ops.TokenFile, err = expand(strings.TrimSpace(s.Ops.TokenFile), home); err != nil {
+			return s, fmt.Errorf("%s.ops.token_file: %w", Key, err)
+		}
 	}
 	if s.Connectors, err = connectors(block["connectors"]); err != nil {
 		return s, err

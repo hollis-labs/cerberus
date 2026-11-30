@@ -24,11 +24,13 @@ import (
 	"github.com/hollis-labs/substrate/apierr"
 
 	"github.com/hollis-labs/cerberus/internal/admin"
+	"github.com/hollis-labs/cerberus/internal/audit"
 	"github.com/hollis-labs/cerberus/internal/config"
 	localconn "github.com/hollis-labs/cerberus/internal/connector/local"
 	"github.com/hollis-labs/cerberus/internal/dataaccess"
 	"github.com/hollis-labs/cerberus/internal/gate"
 	"github.com/hollis-labs/cerberus/internal/hostmon"
+	"github.com/hollis-labs/cerberus/internal/opsref"
 	"github.com/hollis-labs/cerberus/internal/supervise"
 )
 
@@ -103,6 +105,9 @@ type Options struct {
 	Home string
 	// Mutator runs L7 and L8 (the supervision lane); nil answers them 409 observe_mode.
 	Mutator Mutator
+	// Deploys records a deploy done outside `resource deploy` (the supervision lane); nil
+	// answers POST /api/deploys/record 409 observe_mode.
+	Deploys DeployRecorder
 	// Gate is the operation gate, in supervise mode: L6 passes it as read_sensitive, and the
 	// approvals routes serve its broker. Nil is observe mode, where nothing is recorded: L6 is a
 	// redacted read, logged, and the approvals routes answer 503 approvals_unavailable.
@@ -129,6 +134,12 @@ type Options struct {
 // approval it names under details; a result, successful or not, with 200.
 type Mutator interface {
 	Mutate(ctx context.Context, req supervise.Request) (*supervise.OpResult, error)
+}
+
+// DeployRecorder records an out-of-band deploy's outcome (`cerberus deploy record`). A
+// *supervise.Refusal is answered with its status and the flat {code, message} body.
+type DeployRecorder interface {
+	RecordDeploy(ctx context.Context, r supervise.DeployRecord) (audit.Record, error)
 }
 
 // API serves the routes.
@@ -193,6 +204,9 @@ func (a *API) table() []Route {
 	}
 	rs = append(rs,
 		Route{http.MethodPost, "/api/resources/{id}/remove", ScopeAdmin, a.mutate("remove")},
+		// `cerberus deploy record` (main ran it in-process): the record of a deploy Cerberus did
+		// not run, written by the serving Cerberus on its audit chain.
+		Route{http.MethodPost, "/api/deploys/record", ScopeOperate, a.deployRecord},
 		// Any other action under a resource is the old 404, for a caller allowed to read.
 		Route{http.MethodGet, "/api/resources/{id}/{action}", ScopeRead, unknownAction},
 		Route{http.MethodPost, "/api/resources/{id}/{action}", ScopeOperate, unknownAction},
@@ -518,6 +532,11 @@ func (a *API) mutate(verb string) http.HandlerFunc {
 
 // decodeMutation is the old socket's decodeMutationOptions for the plain route: a
 // confirmed_plan_hash in the body is ignored there, since only a confirm route sets it.
+//
+// ops_id, workstream_id and task (main #129) are body fields although an older server ignores
+// them (AGENTS.md: a field that restricts or binds a mutation must not be ignorable): they
+// neither restrict nor bind anything. They only annotate the audit records and the Ops post, so
+// an older server that drops them runs exactly the operation asked for, posted as unlinked.
 func decodeMutation(body io.Reader, verb, id string) (supervise.Request, error) {
 	req := supervise.Request{Verb: verb, ID: id}
 	var data []byte
@@ -535,12 +554,16 @@ func decodeMutation(body io.Reader, verb, id string) (supervise.Request, error) 
 		InstallAfterBuildOverride *bool  `json:"install_after_build_override"`
 		ApprovalID                string `json:"approval_id"`
 		Plan                      bool   `json:"plan"`
+		OpsID                     string `json:"ops_id"`
+		WorkstreamID              string `json:"workstream_id"`
+		Task                      string `json:"task"`
 	}
 	if err := json.Unmarshal(data, &opts); err != nil {
 		return req, fmt.Errorf("decode mutation body: %w", err)
 	}
 	req.Acknowledged, req.InstallAfterBuildOverride, req.ApprovalID, req.Plan =
 		opts.Acknowledged, opts.InstallAfterBuildOverride, opts.ApprovalID, opts.Plan
+	req.Refs = opsref.Refs{OpsID: opts.OpsID, WorkstreamID: opts.WorkstreamID, Task: opts.Task}.Clean()
 	return req, nil
 }
 

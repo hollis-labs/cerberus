@@ -46,11 +46,16 @@ type oldEvents struct {
 			Enabled bool `yaml:"enabled"`
 		} `yaml:"hub"`
 	} `yaml:"export"`
+	// Ops is main's ops section (#129, docs/ops-deploy-sink.md): carried as cerberus.ops, its
+	// keys unchanged, and checked by the server's own parser with the rest of the block.
+	Ops map[string]any `yaml:"ops"`
 }
 
 // transformConfig reads the three files and builds the cerberus block. An unknown key refuses
 // the run; event export is carried with enabled forced off (plan section 5), the old value
-// reported. The block is checked with the same parser the server's start uses.
+// reported. The Ops deploy sink (events.yaml ops) is carried as it is, enabled included: it posts
+// only the outcomes of deploys the serving build runs, and observe mode runs none, so the two
+// builds never post the same deploy. The block is checked with the same parser the server's start uses.
 func transformConfig(oldHome, home string, r *Report) (fragment []byte, rep *ConfigReport) {
 	rep = &ConfigReport{Unmapped: []string{}, Mapped: []string{}}
 	block := map[string]any{}
@@ -127,6 +132,12 @@ func transformConfig(oldHome, home string, r *Report) (fragment []byte, rep *Con
 			block["event_export"] = map[string]any{"enabled": false, "grace_seconds": ev.Export.GraceSeconds,
 				"interval_seconds": ev.Export.IntervalSeconds, "hub": ev.Export.Hub.Enabled}
 			rep.Mapped = append(rep.Mapped, fmt.Sprintf("events.yaml export -> cerberus.event_export (enabled forced false; was %v)", ev.Export.Enabled))
+			if ev.Ops != nil {
+				block["ops"] = ev.Ops
+				enabled, _ := ev.Ops["enabled"].(bool)
+				rep.OpsEnabled = enabled
+				rep.Mapped = append(rep.Mapped, fmt.Sprintf("events.yaml ops -> cerberus.ops (carried as is; enabled %v)", enabled))
+			}
 		}
 	}
 

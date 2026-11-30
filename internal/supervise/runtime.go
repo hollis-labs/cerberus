@@ -77,14 +77,22 @@ func (s *Service) Mutate(ctx context.Context, req Request) (*OpResult, error) {
 		return failed(req.ID, err), nil
 	}
 	res := findResource(cfg, req.ID)
+	// The Ops identifiers: what the caller resolved (flag, env), then the configured mapping
+	// for the resource and its project.
+	facts := gate.DeployFacts{Refs: s.resolveOpsRefs(req.Refs, req.ID, cfg)}
+	healthURL := ""
 	// A deploy's checkout is read once too: the plan hashes it, and the build refuses a tree
 	// that changed since (M10).
 	if req.Verb == localconn.OpDeploy && res != nil {
-		if pspec, perr := localconn.SpecFromResourceConfig(res.Config); perr == nil && localconn.HasBuildStrategy(pspec) {
-			ctx = withCheckedSource(ctx, pspec.Dir)
+		if pspec, perr := localconn.SpecFromResourceConfig(res.Config); perr == nil {
+			if localconn.HasBuildStrategy(pspec) {
+				ctx = withCheckedSource(ctx, pspec.Dir)
+				facts.Revision = checkoutRevision(ctx, pspec.Dir)
+			}
+			healthURL = strings.TrimSpace(pspec.HealthCheck.URL)
 		}
 	}
-	call, err := s.o.Gate.Begin(ctx, s.mutationSpec(cfg, req))
+	call, err := s.o.Gate.Begin(ctx, s.mutationSpec(cfg, req, facts))
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +113,15 @@ func (s *Service) Mutate(ctx context.Context, req Request) (*OpResult, error) {
 	if err == nil && out != nil {
 		// Egress policy on what comes back (P4-4): build and install output are untrusted.
 		out, err = gate.ShapeAs(call, out)
+	}
+	if req.Verb == localconn.OpDeploy {
+		// What the deploy can say about health: it ran to the end, or it did not. The health
+		// ref is "<url> ok|failed" when the resource declares a health URL, else plain ok|failed.
+		status := "ok"
+		if err != nil || out == nil || !out.Success {
+			status = "failed"
+		}
+		call.SetHealth(strings.TrimSpace(healthURL + " " + status))
 	}
 	call.Finish(resultError(req.Verb, err, out != nil && !out.Success))
 	return out, err

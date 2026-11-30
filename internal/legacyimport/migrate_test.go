@@ -128,7 +128,7 @@ func TestTheFixtureMigrates(t *testing.T) {
 	if rc := rep.Receipts; rc.Files != 10 || rc.Rows != 10 || rc.Issuances != 4 || !reflect.DeepEqual(rc.ReservationsWithoutReceipt, []string{strings.Repeat("d", 32)}) {
 		t.Errorf("receipts: %+v", rc)
 	}
-	if c := rep.Config; c.Fragment != filepath.Join(f.DataDir, "migration", "config-fragment.yaml") || !c.EventExportWasEnabled ||
+	if c := rep.Config; c.Fragment != filepath.Join(f.DataDir, "migration", "config-fragment.yaml") || !c.EventExportWasEnabled || !c.OpsEnabled ||
 		len(c.Unmapped) != 2 || !strings.HasPrefix(c.Unmapped[0], "web.public_url") || c.WebPublicURL != "https://cerberus.example.test" ||
 		!strings.HasPrefix(c.TransfersRoot, "unset") || c.ResourcesListed != 0 {
 		t.Errorf("config: %+v", c)
@@ -186,6 +186,7 @@ func TestTheFixtureMigrates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"host_monitor:", "event_export:", "enabled: false", "grace_seconds: 90", "connectors:", "fixture-echo:",
+		"ops:", "endpoint: http://127.0.0.1:9/mcp", "ops_id: web-ops", "workstream_id: workstream:01TESTWORKSTREAM", "ops_id: demo-ops",
 		"# The old web.public_url was https://cerberus.example.test. It is not a cerberus key: set identity.allowed_origins"} {
 		if !bytes.Contains(frag, []byte(want)) {
 			t.Errorf("config fragment lacks %q:\n%s", want, frag)

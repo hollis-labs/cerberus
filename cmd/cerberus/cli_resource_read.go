@@ -140,7 +140,7 @@ changed.`,
 			if err != nil {
 				return err
 			}
-			body := mutationBody{Acknowledged: ack, ApprovalID: approvalID, InstallAfterBuildOverride: override}
+			body := mutationBody{Acknowledged: ack, ApprovalID: approvalID, InstallAfterBuildOverride: override}.withRefs(opsRefsFromCommand(cmd))
 			res, err := ensureFresh(cmd.Context(), cl, id, force, body)
 			if err != nil {
 				return pendingHint(err, approvalID)
@@ -153,6 +153,7 @@ changed.`,
 	ensure.Flags().Bool("no-install-after-build", false, "skip `make install` after `make build` for this invocation only")
 	ensure.Flags().BoolVar(&ack, "ack", false, "acknowledge the operation; every resource mutation requires it")
 	ensure.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once the owner has approved it on the console")
+	addOpsFlags(ensure)
 	return []*cobra.Command{show, inspect, doctor, ensure}
 }
 
