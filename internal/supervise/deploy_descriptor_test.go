@@ -22,12 +22,14 @@ import (
 // (fleet-install/cerberus_deploy_test.go).
 
 const (
-	shadowID       = "cerberus-substrate"
-	shadowUnit     = "com.hollis-labs.cerberus.cerberus.cerberus-substrate.service"
-	daemonID       = "cerberus-daemon"
-	canonicalUnit  = "com.hollis-labs.cerberus.service"
-	newLink        = "~/.local/libexec/cerberus-substrate/cerberus"
-	renderPath     = "/usr/local/bin:/usr/bin:/bin"
+	shadowID      = "cerberus-substrate"
+	shadowUnit    = "com.hollis-labs.cerberus.cerberus.cerberus-substrate.service"
+	daemonID      = "cerberus-daemon"
+	canonicalUnit = "com.hollis-labs.cerberus.service"
+	newLink       = "~/.local/libexec/cerberus-substrate/cerberus"
+	// renderPath is the PATH old's daemon runs with after phase B: $LEGACY's directory first.
+	renderPath     = "/opt/legacy/cerberus-legacy/0123abcd:/usr/local/bin:/usr/bin:/bin"
+	legacyDir      = "/opt/legacy/cerberus-legacy/0123abcd"
 	descriptorRoot = "../../deploy"
 )
 
@@ -87,7 +89,7 @@ func TestDeployDescriptorRendersTheSelfUnit(t *testing.T) {
 	if strings.Join(spec.Command, " ") != strings.Join(wantCmd, " ") {
 		t.Fatalf("command %q, want %q", spec.Command, wantCmd)
 	}
-	if len(spec.Env) != 2 || spec.Env["SUBSTRATE_CONFIG"] != filepath.Join(home, ".config/cerberus/substrate.yaml") ||
+	if len(spec.Env) != 3 || spec.Env["SUBSTRATE_CONFIG"] != filepath.Join(home, ".config/cerberus/substrate.yaml") ||
 		spec.Env["CERBERUS_DATA_DIR"] != filepath.Join(home, ".local/share/cerberus-substrate") {
 		t.Fatalf("env %v", spec.Env)
 	}
@@ -112,6 +114,10 @@ func TestDeployDescriptorRendersTheSelfUnit(t *testing.T) {
 			t.Errorf("rendered unit lacks %q:\n%s", line, unit)
 		}
 	}
+
+	// O8: the unit's PATH is the descriptor's, never old's phase-B PATH, and `cerberus` resolves
+	// to $NEW's directory before $LEGACY's.
+	assertNewFirst(t, "rendered unit", unitPath(unit), filepath.Dir(wantCmd[0]))
 
 	// cerberus.self_resource_id: cerberus-substrate (phases C to E) matches this unit.
 	list := []config.ResourceDef{res}
@@ -176,6 +182,16 @@ func TestDeployDescriptorReHomesAtF3(t *testing.T) {
 			t.Errorf("drop-in lacks %q:\n%s", line, dropin.content)
 		}
 	}
+	// O8: the drop-in's PATH replaces the phase B drop-in's ($LEGACY's directory first).
+	dropinPath := ""
+	for _, l := range strings.Split(dropin.content, "\n") {
+		if v, ok := strings.CutPrefix(l, "Environment=PATH="); ok {
+			dropinPath = strings.ReplaceAll(v, "%h", home)
+		}
+	}
+	assertNewFirst(t, "drop-in", dropinPath, filepath.Join(home, filepath.Dir(strings.TrimPrefix(newLink, "~/"))))
+	_, daemonUnit := render(t, home, daemon)
+	assertNewFirst(t, "daemon unit", unitPath(daemonUnit), filepath.Join(home, filepath.Dir(strings.TrimPrefix(newLink, "~/"))))
 	if dropin.link != newLink {
 		t.Fatalf("fleet-install link %q, the descriptors run %q", dropin.link, newLink)
 	}
@@ -244,4 +260,32 @@ func canonicalDropin(t *testing.T) dropinFacts {
 	}
 	t.Fatal("deploy.yaml has no linux-canonical target with one drop-in and one link")
 	return dropinFacts{}
+}
+
+// unitPath is the PATH a rendered unit sets ("" without one).
+func unitPath(unit string) string {
+	for _, l := range strings.Split(unit, "\n") {
+		if v, ok := strings.CutPrefix(l, `Environment="PATH=`); ok {
+			return strings.TrimSuffix(v, `"`)
+		}
+	}
+	return ""
+}
+
+// assertNewFirst checks that PATH starts with $NEW's directory and that $LEGACY's directory, if it
+// is there at all, comes after it: `cerberus` run through PATH by anything new spawns reaches new.
+func assertNewFirst(t *testing.T, what, path, newDir string) {
+	t.Helper()
+	entries := filepath.SplitList(path)
+	if len(entries) == 0 || entries[0] != newDir {
+		t.Fatalf("%s PATH %q does not start with $NEW's directory %q", what, path, newDir)
+	}
+	for i, e := range entries {
+		if !filepath.IsAbs(e) {
+			t.Errorf("%s PATH entry %d %q is not absolute", what, i, e)
+		}
+		if strings.Contains(e, "cerberus-legacy") || e == legacyDir {
+			t.Errorf("%s PATH %q carries $LEGACY's directory", what, path)
+		}
+	}
 }

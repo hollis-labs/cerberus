@@ -107,10 +107,10 @@ owner's name here (in the live notes, not in this file, where a name is private)
 | O2 | **tether sysop client change** (CW-20261114-0145, tether#571): a configurable base URL and key file sent as `Authorization: Bearer` (code change). | photon-tether (plan 6) | Chrispian and the Cerberus Lead | merged and deployable before D, applied at D9 |
 | O3 | **Backup job owner.** The outside backup job's path list gains `$DATA` and the config dir (`~/.config/cerberus/`); old paths stay until F (plan 6). | to be named | Chrispian and the Cerberus Lead | before D, applied at D9 |
 | O4 | **Console proxy owner.** The proxy entry for `<public-name>` is repointed from the old console's port to 4786 (plan 1, 6). | to be named | Chrispian and the Cerberus Lead | before D, applied at D9 |
-| O5 | **Old schema set may include migrations 9 and 10.** `main` added `009_host_snapshot_metrics` and `010_host_probe_version` after `migrate-from` fixed its accepted set at {1,2,3,5,6,7,8}; a parallel fix is in flight. The D1 re-check prints the live set; the window goes on only if the `migrate-from` placed at C accepts exactly that set (A3's rehearsal against a fresh backup shows it). | the parallel fix's assignee | the Cerberus Lead | before A3's rehearsal is final |
+| O5 | **Old schema set may include migrations 9 and 10.** `main` added `009_host_snapshot_metrics` and `010_host_probe_version`. The sync of 2026-11-30 (#132) makes `migrate-from` accept {1,2,3,5,6,7,8}, {…,8,9} and {…,8,9,10} (`internal/legacyimport/maindb.go`); any further migration on `main` needs the same change first. The D1 re-check prints the live set; the window goes on only if the `migrate-from` placed at C accepts exactly that set (A3's rehearsal against a fresh backup shows it). | the Cerberus Lead | the Cerberus Lead | before A3's rehearsal is final |
 | O6 | **Slice 8b CLI verbs.** On the branch this runbook was written against, `host set|remove|inventory|history|act|plan|capacity`, `component …`, `pipeline …`, `portfolio …` and `schedule …` still answer `pending (slice 8b)`. Item 12 needs slice 8b merged; the runbook uses only `$LEGACY host history`, which is unaffected. | slice 8b | the Cerberus Lead | phase A |
 | O7 | **hadron's key scopes** and the list of other machine callers (plan 6, `inventory-clients.md`). | the Cerberus Lead | Chrispian and the Cerberus Lead | D6 |
-| O8 | **`PATH` of new's units.** `deploy/cerberus-substrate.cerberus.yaml` sets no `PATH`, so the unit gets the PATH of old's daemon, which phase B pins with `$LEGACY`'s directory first; the F3 drop-in inherits the B drop-in's `PATH` the same way. A process new spawns that runs `cerberus` through `PATH` then reaches `$LEGACY`. Decide whether new's descriptor and drop-in set their own `PATH`. | the Cerberus Lead | Chrispian and the Cerberus Lead | C1 |
+| O8 | **`PATH` of new's units: fixed in the descriptors, one check left.** Without its own `PATH` the shadow unit would get old's daemon PATH, which phase B pins with `$LEGACY`'s directory first, and the F3 drop-in would inherit the B drop-in's; anything new spawns that runs `cerberus` would reach `$LEGACY`. Both descriptors now set `env: PATH: ~/.local/libexec/cerberus-substrate:/usr/local/bin:/usr/bin:/bin` and the F3 drop-in sets `Environment=PATH=%h/.local/libexec/cerberus-substrate:/usr/local/bin:/usr/bin:/bin`: `$NEW`'s directory first, then the system directories (tested: `TestDeployDescriptorRendersTheSelfUnit`, `TestDeployDescriptorReHomesAtF3`). Left: plugins and dev sessions that need the operator's toolchain directories get them only if they are added, as absolute paths **after** `$NEW`'s directory, in the registered copy (C1) and the drop-in (F3); the old daemon's PATH (`$RB/b1-units.txt`) lists what they used. | the Cerberus Lead | Chrispian and the Cerberus Lead | C1 |
 
 ## 3. Collected items
 
@@ -324,8 +324,11 @@ systemctl --user cat $SHADOW_UNIT
   request; the real deploy installs, flips `$NEW` and **exits 10**, printing `cerberus resource reload
   cerberus-substrate --ack` (do not run that line: it is the old command through `PATH`; the two `$LEGACY` lines
   replace it); `apply` creates and starts `$SHADOW_UNIT`; `--restart-done` passes the health check. The unit's
-  `ExecStart` is `$NEW serve` with `SUBSTRATE_CONFIG` and `CERBERUS_DATA_DIR`; note its `PATH` (O8).
-- **Stop if:** 4786 is taken, the owner already exists, a validation error, the apply asks an approval the owner
+  `ExecStart` is `$NEW serve` with `SUBSTRATE_CONFIG` and `CERBERUS_DATA_DIR`; its `Environment="PATH=…"` is the
+  descriptor's and starts with `$NEW`'s directory (`~/.local/libexec/cerberus-substrate`), with no `$LEGACY` directory
+  (O8). Toolchain directories a dev session needs go after it, in the copy registered here, before `register`.
+- **Stop if:** 4786 is taken, the owner already exists, the unit's `PATH` does not start with `$NEW`'s directory or
+  carries `$LEGACY`'s, a validation error, the apply asks an approval the owner
   does not give, or health fails.
 - **Rollback:** R-C.
 
@@ -383,8 +386,8 @@ $LEGACY resource list -o json > $RB/d1-resource-list.json
 For each schedule table the second line prints, count its rows the same way (`select count(*) from <table>`).
 
 - **Expect:** 0 rows in `projects`, `resources` and every schedule table. The schema set is the one the installed
-  `migrate-from` accepts: {1,2,3,5,6,7,8} today, and {…,9,10} if `main`'s migrations 9 and 10 have reached the live
-  build and the parallel fix (O5) is in the placed release. Which of `brakes/`, `oauth/`, `events/` exist is
+  `migrate-from` accepts (O5): {1,2,3,5,6,7,8}, or with `main`'s migrations 9, or 9 and 10, if they have reached
+  the live build. Which of `brakes/`, `oauth/`, `events/` exist is
   recorded.
 - **Stop if:** any of those tables has rows (it becomes a transform first, plan 5), or the live schema set is not
   the accepted one. Any surprise stops the window.
@@ -717,9 +720,12 @@ systemctl --user daemon-reload
 - **Expect:** the `jq` line lists no other resource that installs as `$DAEMON_UNIT` (the repository's
   `cerberus-daemon-service`, if registered, does: deregister its owner first, with the owner's agreement); the deploy
   backs up `cerberus.db`, writes `zz-cerberus-substrate.conf`, reloads the user manager, restarts `$DAEMON_UNIT` and
-  passes health; `ExecStart` is `$NEW serve`; the log shows `self=cerberus-daemon` and
+  passes health; `ExecStart` is `$NEW serve` and the `Environment` line's `PATH` is the drop-in's, starting with
+  `$NEW`'s directory and carrying no `$LEGACY` directory (O8; the B drop-in's `PATH` is overridden, and it stays for
+  the rollback); the log shows `self=cerberus-daemon` and
   `unit=com.hollis-labs.cerberus.service`; plugins and dev sessions back within 30 s.
-- **Stop if:** the self check refuses, health fails, or a plugin or session does not come back.
+- **Stop if:** the self check refuses, health fails, `PATH` does not start with `$NEW`'s directory, or a plugin or
+  session does not come back.
 - **Rollback:** R-F.
 
 From here on Cerberus is upgraded by `fleet-install` (`--target linux-canonical`), never by itself, and the

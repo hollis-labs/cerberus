@@ -13,7 +13,8 @@
 #   registry reports one warning (the resource names a project this file does not declare).
 # - No auto_start or auto_restart: old's monitor never starts new on its own; every start is a
 #   runbook step. The unit itself restarts on a crash (Restart=always, as every rendered unit).
-# - No env PATH: the unit gets the PATH of the build that applies it (runbook C1 checks it).
+# - env PATH is set: without it the unit would get the PATH of old's daemon, which phase B pins
+#   with $LEGACY's directory first (runbook O8).
 # - No labels: an unlabeled target is read as production, which this is.
 kind: cerberus-project/v1
 owner: cerberus-substrate
@@ -36,6 +37,10 @@ resources:
       mode: os_service
       supervisor: systemd_user
       env:
+        # $NEW's directory first, so a process new spawns that runs `cerberus` reaches new, never
+        # $LEGACY (old's daemon PATH, which phase B pins with $LEGACY's directory first, is not
+        # inherited). Only a leading ~/ is expanded, so only the first entry may use it.
+        PATH: ~/.local/libexec/cerberus-substrate:/usr/local/bin:/usr/bin:/bin
         SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
         CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate
       port: 4786
