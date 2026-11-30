@@ -1,8 +1,8 @@
 {
   "version": 1,
   "result": "migrated",
-  "started": "2026-11-30T20:12:52.29153021Z",
-  "finished": "2026-11-30T20:12:52.31657771Z",
+  "started": "2026-11-30T20:54:06.993511133Z",
+  "finished": "2026-11-30T20:54:07.03422255Z",
   "old_home": "<scratch>/snap/.cerberus",
   "old_db": "<scratch>/backup/main.db",
   "old_anchor_account": "<scratch>/user/.cerberus/audit",
@@ -10,8 +10,8 @@
   "database_path": "<scratch>/user/.local/share/cerberus-substrate/cerberus.db",
   "config_dir": "<scratch>/user/.config/cerberus",
   "source_unchanged": true,
-  "source_digest_before": "sha256:e9f6e9c9ffa66318fc23eb72fb929825de9d052255a20e465cd8b9bc5ad08d16",
-  "source_digest_after": "sha256:e9f6e9c9ffa66318fc23eb72fb929825de9d052255a20e465cd8b9bc5ad08d16",
+  "source_digest_before": "sha256:012c2f215e61b9a7e17db28100480f830d84a50edcb8a6b666c6c7b1c8b40d43",
+  "source_digest_after": "sha256:012c2f215e61b9a7e17db28100480f830d84a50edcb8a6b666c6c7b1c8b40d43",
   "source_entries": 87,
   "stores": [
     {
@@ -147,7 +147,7 @@
       "store": "config.yaml, events.yaml, connector-config.yaml",
       "treatment": "transform",
       "dest": "\u003cdata\u003e/migration/config-fragment.yaml",
-      "dest_sha256": "sha256:7c41beba91eea32982c59589e8dde655c5abf2111b176b869f8b5ac53b9d5537",
+      "dest_sha256": "sha256:c521c9afc1f5dbd99458ecb132c9e28ef38a58baa01eaa3c4ca9b9c0f6c64b97",
       "verify": "parses as the cerberus block (settings.Parse)"
     }
   ],
@@ -278,7 +278,7 @@
     "unrecorded": [
       "box"
     ],
-    "applied_at_source": "2026-11-30T20:12:52.289838002Z",
+    "applied_at_source": "2026-11-30T20:54:06.991483008Z",
     "key_fingerprint": "hmac-sha256:965d21ecf6155ef58e43f05ac13d29227014beb6b20aed4c6e1a7118456e2203"
   },
   "pause": {
@@ -339,10 +339,11 @@
   "config": {
     "output": "fragment file \u003cdata\u003e/migration/config-fragment.yaml",
     "fragment": "<scratch>/user/.local/share/cerberus-substrate/migration/config-fragment.yaml",
-    "fragment_sha256": "sha256:7c41beba91eea32982c59589e8dde655c5abf2111b176b869f8b5ac53b9d5537",
+    "fragment_sha256": "sha256:c521c9afc1f5dbd99458ecb132c9e28ef38a58baa01eaa3c4ca9b9c0f6c64b97",
     "mapped": [
       "config.yaml host_monitor -\u003e cerberus.host_monitor",
       "events.yaml export -\u003e cerberus.event_export (enabled forced false; was true)",
+      "events.yaml ops -\u003e cerberus.ops (carried as is; enabled true)",
       "connector-config.yaml -\u003e cerberus.connectors"
     ],
     "unmapped": [
@@ -353,6 +354,7 @@
     "projects_listed": 0,
     "pipelines_listed": 0,
     "event_export_was_enabled": true,
+    "ops_enabled": true,
     "web_public_url": "https://cerberus.example.test",
     "transfers_root": "unset (the default ~/.cerberus/transfers)"
   },
@@ -435,7 +437,7 @@
       },
       {
         "path": "registry.yaml",
-        "size": 235,
+        "size": 237,
         "row": "R14"
       },
       {
