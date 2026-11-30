@@ -1,0 +1,206 @@
+// rh-gen writes the parts of the rehearsal demo's old state that no old verb can produce, with
+// the OLD build's own writers (built on a scratch checkout of main, next to audit_clock.go.txt):
+//
+//	rh-gen audit-backdated --dir <~/.cerberus/audit> --month 2026-10 --pairs N
+//	    intent/outcome pairs dated inside a past month, anchored in the keyring exactly as the
+//	    old daemon anchors (service cerberus-audit-anchor, account = the audit dir). Run before the
+//	    daemon's first write, so the daemon continues this chain in the current month.
+//	rh-gen hostdata --db <main.db> --hosts a,b,c --samples N
+//	    host_samples spread over the last days, status rows, events, then the old compactor
+//	    (rollups and watermarks). The daemon must be stopped.
+//	rh-gen receipts --dir <~/.cerberus/credential-issuance>
+//	    credential issuances through the old broker: completed, failed, stopped at prepared, and
+//	    one empty reservation.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/zalando/go-keyring"
+
+	"github.com/hollis-labs/cerberus/internal/audit"
+	"github.com/hollis-labs/cerberus/internal/credentialbroker"
+	"github.com/hollis-labs/cerberus/internal/hosts"
+	"github.com/hollis-labs/cerberus/internal/store/sqlite"
+)
+
+const anchorService = "cerberus-audit-anchor"
+
+type keyringAnchor struct{ dir string }
+
+func (k keyringAnchor) Load() (audit.Head, bool, error) {
+	data, err := keyring.Get(anchorService, k.dir)
+	if err == keyring.ErrNotFound {
+		return audit.Head{}, false, nil
+	}
+	if err != nil {
+		return audit.Head{}, false, err
+	}
+	var h audit.Head
+	if err := json.Unmarshal([]byte(data), &h); err != nil {
+		return audit.Head{}, false, err
+	}
+	return h, true, nil
+}
+
+func (k keyringAnchor) Store(h audit.Head) error {
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	return keyring.Set(anchorService, k.dir, string(data))
+}
+
+func die(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "rh-gen:", err)
+		os.Exit(1)
+	}
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		die(fmt.Errorf("usage: rh-gen audit-backdated|hostdata|receipts ..."))
+	}
+	ctx := context.Background()
+	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+	dir := fs.String("dir", "", "directory")
+	month := fs.String("month", "", "YYYY-MM")
+	pairs := fs.Int("pairs", 600, "intent/outcome pairs")
+	db := fs.String("db", "", "main.db")
+	hostList := fs.String("hosts", "", "comma-separated host names")
+	samples := fs.Int("samples", 10000, "host samples in all")
+	die(fs.Parse(os.Args[2:]))
+	switch os.Args[1] {
+	case "audit-backdated":
+		die(auditBackdated(*dir, *month, *pairs))
+	case "hostdata":
+		die(hostData(ctx, *db, strings.Split(*hostList, ","), *samples))
+	case "receipts":
+		die(receipts(ctx, *dir))
+	default:
+		die(fmt.Errorf("unknown command %q", os.Args[1]))
+	}
+}
+
+func auditBackdated(dir, month string, pairs int) error {
+	start, err := time.Parse("2006-01", month)
+	if err != nil {
+		return err
+	}
+	start = start.Add(9 * 24 * time.Hour)
+	step := (20 * 24 * time.Hour) / time.Duration(2*pairs)
+	tick := 0
+	now := func() time.Time { tick++; return start.Add(time.Duration(tick) * step) }
+	audit.SetAnchor(dir, keyringAnchor{dir: dir})
+	sink, err := audit.OpenFileSinkClock(dir, now)
+	if err != nil {
+		return err
+	}
+	human := audit.Principal{Kind: "human", Surface: "socket", Via: "cli", Client: "cerberus-cli"}
+	ops := []struct{ connector, op, kind string }{
+		{"local", "status", "local.resource"}, {"hosts", "list", "host"}, {"local", "logs", "local.resource"},
+		{"portfolio", "health", "portfolio"},
+	}
+	for i := 0; i < pairs; i++ {
+		o := ops[i%len(ops)]
+		res := fmt.Sprintf("svc-%02d", i%27)
+		in, err := sink.Write(audit.Record{Kind: audit.KindIntent, Connector: o.connector, Operation: o.op, Principal: human,
+			Target: audit.Target{Kind: o.kind, Resource: res}, ArgsDigest: sink.Digest(map[string]any{"id": res, "n": i})})
+		if err != nil {
+			return err
+		}
+		if _, err = sink.Write(audit.Record{Kind: audit.KindOutcome, OperationID: in.OperationID, Connector: o.connector, Operation: o.op,
+			Principal: human, Decision: "allowed"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hostData(ctx context.Context, path string, names []string, total int) error {
+	d, err := sqlite.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close() //nolint:errcheck
+	ss := hosts.NewSampleStore(d.Core())
+	now := time.Now().UTC().Truncate(time.Minute)
+	per := total / len(names)
+	f := func(v float64) *float64 { return &v }
+	// Samples every 2 minutes ending now: the newest stay raw, the older ones roll up below.
+	for i := 0; i < per; i++ {
+		at := now.Add(-time.Duration(per-i) * 2 * time.Minute)
+		for j, h := range names {
+			s := hosts.Sample{Host: h, At: at, CPU: 4 + 4*j, MemoryTotal: int64(8+8*j) << 30, MemoryAvailable: int64(4<<30 + (i%500)*1024*1024),
+				DiskTotal: 200 << 30, DiskFree: int64(80<<30 - (i%1000)*4096), UptimeSeconds: int64(1000 + i*120), ProbeMS: int64(10 + i%13),
+				Load1: f(0.1 * float64(i%10)), Load5: f(0.5), Load15: f(0.75)}
+			if err := ss.AppendSample(ctx, s); err != nil {
+				return err
+			}
+		}
+	}
+	base := now.Add(-time.Duration(per) * 2 * time.Minute)
+	for j, h := range names {
+		last := now
+		st := hosts.HostStatus{Host: h, Status: "ok", Since: base, LastOK: &last, LastAttempt: &last, NextDue: &last}
+		if j == len(names)-1 {
+			st = hosts.HostStatus{Host: h, Status: "degraded", Since: base.Add(time.Hour), LastAttempt: &last, ConsecutiveFailures: 2, Candidate: "ok", CandidateCount: 1}
+		}
+		if err := ss.PutStatus(ctx, st); err != nil {
+			return err
+		}
+		for k := 0; k < 12; k++ {
+			from, to := "ok", "degraded"
+			if k%2 == 1 {
+				from, to = "degraded", "ok"
+			}
+			if _, err := ss.AppendEvent(ctx, hosts.Event{At: base.Add(time.Duration(k) * 3 * time.Hour), Host: h, Kind: "status", From: from, To: to,
+				Reasons: []string{"disk_low"}}); err != nil {
+				return err
+			}
+		}
+	}
+	rep, err := ss.Compact(ctx, now, hosts.Retention{Raw: 7 * 24 * time.Hour, Rollup5m: 30 * 24 * time.Hour, Rollup1h: 90 * 24 * time.Hour, Events: 90 * 24 * time.Hour})
+	if err != nil {
+		return err
+	}
+	fmt.Println("compact:", rep)
+	return nil
+}
+
+func receipts(ctx context.Context, dir string) error {
+	broker := credentialbroker.New(dir)
+	issue := func(id string, steps int, success bool) error {
+		d, err := broker.Prepare(ctx, credentialbroker.Binding{ID: id, Connector: "boxwatch", Operation: "provision",
+			Digest: "hmac-sha256:" + strings.Repeat("ab", 32)}, []string{"runtime_ref"})
+		if err != nil {
+			return err
+		}
+		if steps > 1 {
+			if err := d.Start(); err != nil {
+				return err
+			}
+		}
+		if steps > 2 {
+			return d.Finish(success)
+		}
+		return nil
+	}
+	for i, c := range []struct {
+		steps   int
+		success bool
+	}{{3, true}, {3, true}, {3, true}, {3, false}, {1, false}} {
+		if err := issue(fmt.Sprintf("%032x", 0xa0+i), c.steps, c.success); err != nil {
+			return err
+		}
+	}
+	return os.Mkdir(filepath.Join(dir, fmt.Sprintf("%032x", 0xff)), 0o700)
+}

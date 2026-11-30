@@ -1,0 +1,54 @@
+# The transitional resource the old build supervises the Substrate port as, from phase C to
+# phase F3 (docs/substrate-port-plan.md section 7.2 C1; runbook docs/substrate-port/cutover-runbook.md).
+#
+# - Old registers this file (a copy outside any checkout, runbook C1) and only applies, starts,
+#   stops and reports on the resource. It never builds or deploys it: there is no build strategy
+#   and no `run_from: artifact`. fleet-install alone places the binary and flips the link the
+#   command names (deploy.yaml at the repository root, target linux-shadow).
+# - The unit renders as com.hollis-labs.cerberus.cerberus.cerberus-substrate.service, the unit
+#   `cerberus.self_resource_id: cerberus-substrate` expects (internal/supervise
+#   TestDeployDescriptorRendersTheSelfUnit).
+# - The owner is not `cerberus` so that registering this file never replaces a registration of
+#   the repository's own cerberus.cerberus.yaml; the resource stays in project `cerberus`, so the
+#   registry reports one warning (the resource names a project this file does not declare).
+# - No auto_start or auto_restart: old's monitor never starts new on its own; every start is a
+#   runbook step. The unit itself restarts on a crash (Restart=always, as every rendered unit).
+# - env PATH is $NEW's directory, then <OLD_DAEMON_PATH> (old's pre-B daemon PATH, runbook A4). Workload
+#   units get cerberus.unit_path, not this PATH (runbook O8).
+# - No labels: an unlabeled target is read as production, which this is.
+kind: cerberus-project/v1
+owner: cerberus-substrate
+namespace: local
+project:
+  id: cerberus-substrate
+  name: Cerberus (Substrate port, transitional)
+  description: The Substrate port of Cerberus, run by the old build from the shadow (C) to the re-home (F3).
+resources:
+  - id: cerberus-substrate
+    name: Cerberus (Substrate port)
+    type: process
+    project: cerberus
+    connector: local
+    tags: [substrate-port, transitional]
+    config:
+      dir: "~"
+      # $NEW: the link fleet-install flips (deploy.yaml, symlinks).
+      command: ["~/.local/libexec/cerberus-substrate/cerberus", "serve"]
+      mode: os_service
+      supervisor: systemd_user
+      env:
+        # $NEW's directory first, so anything new spawns that runs `cerberus` reaches new; then old's
+        # daemon PATH from before phase B, for the toolchain directories plugins and dev sessions
+        # (which inherit this process's PATH) resolve through. The PATH written into workload units
+        # is cerberus.unit_path in the override, not this one (runbook O8). The old PATH is private:
+        # runbook A4 captures it and C1/F3 fill the registered copy, which is refused while the
+        # placeholder is left. Only a leading ~/ is expanded.
+        PATH: ~/.local/libexec/cerberus-substrate:<OLD_DAEMON_PATH>
+        SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
+        CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate
+      port: 4786
+      url: http://127.0.0.1:4786
+      health_check:
+        url: http://127.0.0.1:4786/healthz
+        interval: 30s
+        timeout: 5s
