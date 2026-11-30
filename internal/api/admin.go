@@ -37,6 +37,7 @@ var gatedForms = []string{"", "/plan", "/confirm"}
 func (a *API) adminRoutes() []Route {
 	rs := []Route{
 		{http.MethodGet, "/api/connectors", ScopeRead, a.connectors},
+		{http.MethodGet, "/api/connectors/live", ScopeRead, a.liveConnectors},
 		{http.MethodGet, "/api/credentials", ScopeRead, a.credentials},
 		{http.MethodGet, "/api/plugins/connectors", ScopeRead, a.plugins},
 		{http.MethodGet, "/api/plugins/connectors/{id}/health", ScopeRead, a.pluginHealth},
@@ -131,6 +132,22 @@ func (a *API) connectors(w http.ResponseWriter, r *http.Request) {
 	}
 	// Definitions are Cerberus's own schema: their declared secrets' names are names.
 	writeScoped(GateContext(r.Context()), w, redact.DeclaredSchema{Value: list})
+}
+
+// liveConnectors is GET /api/connectors/live: the ids of the connectors the serving Cerberus can
+// run now (a built-in whose probe passes, a loaded plugin), sorted; the old socket's
+// /connectors/live, which `connectors describe` reads for its live field. Liveness is the
+// server's: it runs the operation, with its own environment and credentials.
+func (a *API) liveConnectors(w http.ResponseWriter, r *http.Request) {
+	svc, ok := a.adminLane(w)
+	if !ok {
+		return
+	}
+	ids := []string{}
+	for _, def := range svc.LiveDefinitions(r.Context()) {
+		ids = append(ids, def.ID)
+	}
+	writeJSON(w, ids)
 }
 
 // connectorOperation is POST /api/connectors/{id}/operations/{op}[/plan|/confirm]: the old

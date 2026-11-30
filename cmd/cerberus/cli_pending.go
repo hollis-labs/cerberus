@@ -36,12 +36,11 @@ type pendingSpec struct {
 
 // pendingWhy is why a path is pending, by the longest prefix that names it.
 var pendingWhy = map[string]string{
-	"component":           "the component inventory has no route on the serving Cerberus yet",
-	"connectors describe": "the definitions are served (GET /api/connectors), but the live field needs the serving Cerberus's live-connector read, which no route serves yet; `cerberus connectors exec <id> <op>` runs the connector's operations",
-	"host":                "this host verb has no route yet; host list, get, probe, status, samples, monitor and events are served",
-	"pipeline":            "no pipeline route is served yet",
-	"portfolio":           "the portfolio health projection has no route yet",
-	"schedule":            "the scheduling core is off and no schedule route is served",
+	"component": "the component inventory has no route on the serving Cerberus yet",
+	"host":      "this host verb has no route yet; host list, get, probe, status, samples, monitor and events are served",
+	"pipeline":  "no pipeline route is served yet",
+	"portfolio": "the portfolio health projection has no route yet",
+	"schedule":  "the scheduling core is off and no schedule route is served",
 }
 
 // pendingError is a pending verb's answer.
@@ -187,7 +186,6 @@ var pendingSpecs = []pendingSpec{
 		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
 		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
 	}},
-	{path: "connectors describe", use: "describe <connector-id>", short: "Show detailed connector discovery metadata", group: false, flags: []flagSpec{}},
 	{path: "host capacity", use: "capacity", short: "List the hosts that satisfy constraints, from recorded facts", group: false, flags: []flagSpec{
 		{"disk-type", "", "stringArray", "", "a recorded disk of this type: ssd|hdd|nvme|emmc|usb|other (repeatable)"},
 		{"explain", "", "bool", "", "also list excluded hosts with the reason for each"},

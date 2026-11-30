@@ -2,9 +2,14 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 
+	gmcp "github.com/hollis-labs/libs/mcp/plugin-mcp/go-mcp/server"
+
+	"github.com/hollis-labs/cerberus/internal/gate"
 	"github.com/hollis-labs/cerberus/internal/redact"
 	contract "github.com/hollis-labs/cerberus/pkg/connector"
 )
@@ -39,7 +44,11 @@ type opResult struct {
 	Data      any    `json:"data"`
 }
 
-// operation runs one admin-lane operation.
+// operation runs one admin-lane operation, telling the MCP client how it goes as main's
+// ExternalConnectorService.execute did: a log message and progress under the token
+// connector:<id>:<op>, 0 of 2 before the call and 2 of 2 once it answered. The middle step
+// (executing) and main's finer refusal labels are the server's to know; the route answers
+// once, so they are not relayed. A notification's text goes through the call's scope.
 func operation(ctx context.Context, b Backend, connector, op string, cfg map[string]any, dryRun, ack bool, args map[string]any) (opResult, error) {
 	body := map[string]any{"config": cfg}
 	if dryRun {
@@ -51,9 +60,41 @@ func operation(ctx context.Context, b Backend, connector, op string, cfg map[str
 	if a := str(args, "approval_id"); a != "" {
 		body["approval_id"] = a
 	}
+	token := fmt.Sprintf("connector:%s:%s", connector, op)
+	gmcp.NotifyMessage(ctx, "info", fmt.Sprintf("Starting connector operation %s.%s", connector, op))
+	gmcp.NotifyProgress(ctx, token, 0, 2, "Validating connector operation")
 	var out opResult
 	err := b.Do(ctx, http.MethodPost, "/connectors/"+url.PathEscape(connector)+"/operations/"+url.PathEscape(op), body, &out)
+	switch {
+	case err != nil:
+		gmcp.NotifyMessage(ctx, "error", fmt.Sprintf("Connector operation %s.%s failed: %s", connector, op, redact.ScopeFrom(ctx).ErrorText(err)))
+		gmcp.NotifyProgress(ctx, token, 2, 2, failureProgress(err))
+	case dryRun:
+		gmcp.NotifyMessage(ctx, "info", fmt.Sprintf("Connector dry run completed for %s.%s", connector, op))
+		gmcp.NotifyProgress(ctx, token, 2, 2, "Dry run completed")
+	default:
+		gmcp.NotifyMessage(ctx, "info", fmt.Sprintf("Connector operation %s.%s completed", connector, op))
+		gmcp.NotifyProgress(ctx, token, 2, 2, "Connector operation completed")
+	}
 	return out, err
+}
+
+// failureProgress is main's final progress message for a failed call: an acknowledgment
+// refusal, any other refusal before the operation ran, or the operation's own failure.
+func failureProgress(err error) string {
+	var r *Refusal
+	if !errors.As(err, &r) || r.Code == "" {
+		return "Connector operation failed"
+	}
+	switch gate.ErrorCode(r.Code) {
+	case gate.CodeAckRequired:
+		return "Acknowledgment required"
+	case gate.CodeUnavailable, gate.CodeCredentialMissing:
+		return "Connector unavailable"
+	case gate.CodeOperationFailed:
+		return "Connector operation failed"
+	}
+	return "Operation refused"
 }
 
 // connectorData is main's marshalConnectorData: text as redacted text, nothing as success,

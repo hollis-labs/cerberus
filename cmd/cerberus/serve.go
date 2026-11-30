@@ -236,6 +236,13 @@ func (c *cerberus) serve(ctx context.Context) error {
 	if err = cmcp.Register(app, cmcp.MuxBackend{Handler: a.Mux()}); err != nil {
 		return err
 	}
+	// The loaded plugins' exposed operations as generated tools (cerberus_<id>_<op>), kept in
+	// step with loads and unloads; observe mode runs no plugin, so serves none.
+	if adm != nil {
+		if _, err = cmcp.ServePluginTools(ctx, app, cmcp.MuxBackend{Handler: a.Mux()}, pluginToolLog); err != nil {
+			return err
+		}
+	}
 	handler, err := httphost.Handler(app, httphost.Options{Routes: a.Mux()})
 	if err != nil {
 		return err
