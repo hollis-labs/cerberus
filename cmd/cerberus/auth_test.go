@@ -334,8 +334,8 @@ func TestCLIReadsOverHTTPWithItsKeyFile(t *testing.T) {
 		t.Fatalf("list keys: %d %s", code, body)
 	}
 	// The owner, signed in, cannot create a second one over HTTP either.
-	if code, body := send("POST", "/api/identity/keys", `{"name":"cerberus-cli","scopes":["cerberus.read"]}`); code != 409 || !strings.Contains(body, "key_name_reserved") {
-		t.Fatalf("a second cerberus-cli key over HTTP: %d %s", code, body)
+	if dc, db := send("POST", "/api/identity/keys", `{"name":"cerberus-cli","scopes":["cerberus.read"]}`); dc != 409 || !strings.Contains(db, "key_name_reserved") {
+		t.Fatalf("a second cerberus-cli key over HTTP: %d %s", dc, db)
 	}
 	revoked := false
 	for _, k := range listed.Keys {
@@ -350,8 +350,8 @@ func TestCLIReadsOverHTTPWithItsKeyFile(t *testing.T) {
 		t.Fatalf("no key named cli in %s", body)
 	}
 	// Once the live one is revoked, the owner may create the name again over HTTP.
-	if code, body := send("POST", "/api/identity/keys", `{"name":"cerberus-cli","scopes":["cerberus.read"]}`); code != 201 {
-		t.Fatalf("cerberus-cli after the revoke: %d %s", code, body)
+	if cc, cb := send("POST", "/api/identity/keys", `{"name":"cerberus-cli","scopes":["cerberus.read"]}`); cc != 201 {
+		t.Fatalf("cerberus-cli after the revoke: %d %s", cc, cb)
 	}
 	if code, out := runWithStdin(t, s, "", "resource", "list"); code == 0 || !strings.Contains(out, "401") || !strings.Contains(out, keyFile) {
 		t.Fatalf("revoked key: %d %s", code, out)
