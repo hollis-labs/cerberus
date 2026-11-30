@@ -29,13 +29,13 @@ import (
 //   - ensure-fresh is old's client-side composition (cerbapi.EnsureFresh): --force deploys;
 //     otherwise it reads the status's recommended action and runs that verb (deploy, apply or
 //     sync) over POST /api/resources/{id}/{verb}, passing its --ack, --approval and the install
-//     override to that one call. This build's status does not compute built-binary drift advice
-//     yet (it arrives with supervision's status advice, slice 8b), so a status with no
-//     recommended action is answered as pending, with exit 1 and nothing changed, rather than
-//     old's "no built-binary drift detected", which this build cannot claim.
+//     override to that one call. A status with no recommended action is old's successful noop,
+//     "no built-binary drift detected" (with its caveat that source freshness is not checked),
+//     as the MCP tool cerberus_resource_ensure_fresh answers.
 
-// errNoDriftAdvice is ensure-fresh's answer while the status carries no drift advice.
-const errNoDriftAdvice = "ensure-fresh %s: pending (slice 8b): this Cerberus does not compute built-binary drift advice yet, so it cannot tell whether %s is fresh; nothing was changed. After source changes run `cerberus resource deploy %s --ack` (or ensure-fresh --force --ack)"
+// noDriftMessage is old's ensure-fresh answer when the status recommends nothing
+// (cerbapi.EnsureFresh on main), the same text the MCP tool answers.
+const noDriftMessage = "no built-binary drift detected; source freshness is not checked; use deploy or ensure-fresh --force after source changes"
 
 // resourceReadCommands are show, inspect, doctor and ensure-fresh, against the server client
 // returns and the registry reg returns.
@@ -124,11 +124,7 @@ If activation is unconfirmed, it stops without changing the service and asks
 you to verify the running image before retrying activation.
 After editing code, use resource deploy or ensure-fresh --force to build,
 install and activate the new binary. Apply activates existing build output;
-sync only copies it; reload only restarts the current installed binary.
-
-This build does not compute built-binary drift advice yet (slice 8b): without
---force, a resource with no advice is answered as pending, exit 1, nothing
-changed.`,
+sync only copies it; reload only restarts the current installed binary.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -204,7 +200,7 @@ func ensureFresh(ctx context.Context, cl *apiClient, id string, force bool, body
 		if st.Status == unsupervisedStatus {
 			return nil, unsupervisedError("ensure-fresh", id, st.RecommendedReason, st.RecommendedNextStep)
 		}
-		return &ensureFreshResult{ServiceID: id, Action: "noop", Message: fmt.Sprintf(errNoDriftAdvice, id, id, id)}, nil
+		return &ensureFreshResult{ServiceID: id, Action: "noop", Message: noDriftMessage, Success: true}, nil
 	case "inspect":
 		return &ensureFreshResult{ServiceID: id, Action: "noop", Reason: st.RecommendedReason,
 			Message: localconn.RecommendedNextStep("inspect", st.RecommendedReason)}, nil

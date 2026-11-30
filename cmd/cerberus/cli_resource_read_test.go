@@ -109,19 +109,19 @@ func (a *adviceServer) client(t *testing.T) *apiClient {
 
 // `resource ensure-fresh` is old's composition: --force deploys; otherwise the status's
 // recommended deploy, apply or sync runs, with --ack, --approval and the install override passed
-// to that one call. With no advice (this build computes none yet) it is pending, exit 1, and
-// sends nothing; inspect advice and an unsupervised resource are refusals that send nothing; a
+// to that one call. With no advice it is old's successful noop ("no built-binary drift
+// detected"), exit 0, and sends nothing; inspect advice and an unsupervised resource are refusals that send nothing; a
 // pending approval on the chosen verb names the console.
 func TestResourceEnsureFreshAtTheCLI(t *testing.T) {
 	a := &adviceServer{status: api.ResourceRuntimeStatus{Status: "running"}}
 	c := a.client(t)
 
-	_, _, err := runCLI(t, readCmds(c, t.TempDir()), "", "resource", "ensure-fresh", "web", "--ack")
-	if err == nil || !strings.Contains(err.Error(), "ensure-fresh web: pending (slice 8b)") || !strings.Contains(err.Error(), "nothing was changed") || len(a.posts) != 0 {
-		t.Fatalf("no advice: %v %v", err, a.posts)
+	out, _, err := runCLI(t, readCmds(c, t.TempDir()), "", "resource", "ensure-fresh", "web", "--ack")
+	if err != nil || out != "web: no built-binary drift detected; source freshness is not checked; use deploy or ensure-fresh --force after source changes\n" || len(a.posts) != 0 {
+		t.Fatalf("no advice: %v %q %v", err, out, a.posts)
 	}
 
-	out, _, err := runCLI(t, readCmds(c, t.TempDir()), "", "resource", "ensure-fresh", "web", "--force", "--ack", "--approval", "apr_1", "--no-install-after-build")
+	out, _, err = runCLI(t, readCmds(c, t.TempDir()), "", "resource", "ensure-fresh", "web", "--force", "--ack", "--approval", "apr_1", "--no-install-after-build")
 	if err != nil || out != "web: deploy (forced rebuild)\ndeploy done\n" || len(a.posts) != 1 || a.posts[0] != "deploy" ||
 		!a.bodies[0].Acknowledged || a.bodies[0].ApprovalID != "apr_1" || a.bodies[0].InstallAfterBuildOverride == nil || *a.bodies[0].InstallAfterBuildOverride {
 		t.Fatalf("--force: %v %q %v %+v", err, out, a.posts, a.bodies)

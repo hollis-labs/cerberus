@@ -254,6 +254,24 @@ func TestNoServedVerbIsPending(t *testing.T) {
 			t.Errorf("pending %s carries no %s annotation", s.path, pendingAnnotation)
 		}
 	}
+	// A served verb may not answer "pending (slice …)" on one of its paths either (ensure-fresh
+	// once did with no drift advice): only cli_pending.go's stubs answer pending.
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || f == "cli_pending.go" {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "pending (slice") {
+			t.Errorf("%s answers \"pending (slice …)\" outside cli_pending.go; answer as main does, or make the verb a pending stub", f)
+		}
+	}
 }
 
 // The check sees a flag by its pflag lookup, so a renamed or dropped flag fails it.
