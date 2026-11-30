@@ -27,9 +27,10 @@ const (
 	daemonID      = "cerberus-daemon"
 	canonicalUnit = "com.hollis-labs.cerberus.service"
 	newLink       = "~/.local/libexec/cerberus-substrate/cerberus"
-	// renderPath is the PATH old's daemon runs with after phase B: $LEGACY's directory first.
+	// renderPath is what the old daemon renders the shadow unit under; the descriptor sets its own
+	// PATH, so it never reaches the unit.
 	renderPath     = "/opt/legacy/cerberus-legacy/0123abcd:/usr/local/bin:/usr/bin:/bin"
-	legacyDir      = "/opt/legacy/cerberus-legacy/0123abcd"
+	oldPathMarker  = "<OLD_DAEMON_PATH>"
 	descriptorRoot = "../../deploy"
 )
 
@@ -72,6 +73,9 @@ func TestDeployDescriptorRendersTheSelfUnit(t *testing.T) {
 	}
 	pc := loadDescriptor(t, "cerberus-substrate.cerberus.yaml")
 	res := pc.Resources[0]
+	if env, _ := res.Config["env"].(map[string]any); env["PATH"] != oldPathMarker {
+		t.Fatalf("the repository's descriptor must carry the placeholder %s, never a live PATH: %v", oldPathMarker, env["PATH"])
+	}
 	if res.ID != shadowID || res.Project != "cerberus" || res.Connector != "local" || res.Type != "process" {
 		t.Fatalf("resource %+v", res)
 	}
@@ -89,7 +93,7 @@ func TestDeployDescriptorRendersTheSelfUnit(t *testing.T) {
 	if strings.Join(spec.Command, " ") != strings.Join(wantCmd, " ") {
 		t.Fatalf("command %q, want %q", spec.Command, wantCmd)
 	}
-	if len(spec.Env) != 3 || spec.Env["SUBSTRATE_CONFIG"] != filepath.Join(home, ".config/cerberus/substrate.yaml") ||
+	if len(spec.Env) != 3 || spec.Env["PATH"] != oldPathMarker || spec.Env["SUBSTRATE_CONFIG"] != filepath.Join(home, ".config/cerberus/substrate.yaml") ||
 		spec.Env["CERBERUS_DATA_DIR"] != filepath.Join(home, ".local/share/cerberus-substrate") {
 		t.Fatalf("env %v", spec.Env)
 	}
@@ -114,10 +118,6 @@ func TestDeployDescriptorRendersTheSelfUnit(t *testing.T) {
 			t.Errorf("rendered unit lacks %q:\n%s", line, unit)
 		}
 	}
-
-	// O8: the unit's PATH is the descriptor's, never old's phase-B PATH, and `cerberus` resolves
-	// to $NEW's directory before $LEGACY's.
-	assertNewFirst(t, "rendered unit", unitPath(unit), filepath.Dir(wantCmd[0]))
 
 	// cerberus.self_resource_id: cerberus-substrate (phases C to E) matches this unit.
 	list := []config.ResourceDef{res}
@@ -182,16 +182,10 @@ func TestDeployDescriptorReHomesAtF3(t *testing.T) {
 			t.Errorf("drop-in lacks %q:\n%s", line, dropin.content)
 		}
 	}
-	// O8: the drop-in's PATH replaces the phase B drop-in's ($LEGACY's directory first).
-	dropinPath := ""
-	for _, l := range strings.Split(dropin.content, "\n") {
-		if v, ok := strings.CutPrefix(l, "Environment=PATH="); ok {
-			dropinPath = strings.ReplaceAll(v, "%h", home)
-		}
+	// O8: the drop-in sets no PATH; runbook F3 writes old's pre-B daemon PATH as a private drop-in.
+	if strings.Contains(dropin.content, "PATH=") {
+		t.Errorf("the public drop-in must not set PATH (it is old's pre-B daemon PATH, private):\n%s", dropin.content)
 	}
-	assertNewFirst(t, "drop-in", dropinPath, filepath.Join(home, filepath.Dir(strings.TrimPrefix(newLink, "~/"))))
-	_, daemonUnit := render(t, home, daemon)
-	assertNewFirst(t, "daemon unit", unitPath(daemonUnit), filepath.Join(home, filepath.Dir(strings.TrimPrefix(newLink, "~/"))))
 	if dropin.link != newLink {
 		t.Fatalf("fleet-install link %q, the descriptors run %q", dropin.link, newLink)
 	}
@@ -272,20 +266,109 @@ func unitPath(unit string) string {
 	return ""
 }
 
-// assertNewFirst checks that PATH starts with $NEW's directory and that $LEGACY's directory, if it
-// is there at all, comes after it: `cerberus` run through PATH by anything new spawns reaches new.
-func assertNewFirst(t *testing.T, what, path, newDir string) {
-	t.Helper()
-	entries := filepath.SplitList(path)
-	if len(entries) == 0 || entries[0] != newDir {
-		t.Fatalf("%s PATH %q does not start with $NEW's directory %q", what, path, newDir)
+// The parity fixtures' environment: the units in testdata/parity were rendered by main under
+// this PATH, standing for old's daemon PATH before phase B.
+const (
+	fixtureHome = "/u/op"
+	fixturePath = "/u/op/.local/bin:/usr/local/bin:/usr/bin:/bin"
+)
+
+// withOldPath is the descriptor as runbook C1 registers it: <OLD_DAEMON_PATH> filled with old's
+// pre-B daemon PATH.
+func withOldPath(r config.ResourceDef, oldPath string) config.ResourceDef {
+	cfg := map[string]any{}
+	for k, v := range r.Config {
+		cfg[k] = v
 	}
-	for i, e := range entries {
-		if !filepath.IsAbs(e) {
-			t.Errorf("%s PATH entry %d %q is not absolute", what, i, e)
+	env := map[string]any{}
+	for k, v := range r.Config["env"].(map[string]any) {
+		env[k] = v
+	}
+	env["PATH"] = oldPath
+	cfg["env"] = env
+	r.Config = cfg
+	return r
+}
+
+// parityCase is one of main's rendered units (testdata/parity in the local connector).
+type mainUnitCase struct {
+	name, unitName string
+	res            config.ResourceDef
+	golden         []byte
+}
+
+func mainUnitCases(t *testing.T) []mainUnitCase {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("..", "connector", "local", "testdata", "parity", "*", "resource.yaml"))
+	if err != nil || len(paths) < 7 {
+		t.Fatalf("found %d parity cases: %v", len(paths), err)
+	}
+	var out []mainUnitCase
+	for _, p := range paths {
+		raw, err := os.ReadFile(p) //nolint:gosec // test fixtures
+		if err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(e, "cerberus-legacy") || e == legacyDir {
-			t.Errorf("%s PATH %q carries $LEGACY's directory", what, path)
+		var r config.ResourceDef
+		if err = yaml.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+		golden, err := os.ReadFile(filepath.Join(filepath.Dir(p), "unit.golden")) //nolint:gosec // test fixtures
+		if err != nil {
+			t.Fatal(err)
+		}
+		nameLine, unit, _ := strings.Cut(string(golden), "\n")
+		out = append(out, mainUnitCase{name: filepath.Base(filepath.Dir(p)), unitName: strings.TrimPrefix(nameLine, "# unit: "), res: r, golden: []byte(unit)})
+	}
+	return out
+}
+
+func renderFixture(t *testing.T, r config.ResourceDef, servingPath string) (string, string) {
+	t.Helper()
+	name, unit, err := localconn.RenderSystemdUnit(supervise.ResourceToDomain(&r),
+		localconn.RenderEnv{Home: fixtureHome, Path: servingPath, Cerberus: fixtureHome + "/.local/bin/cerberus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name, string(unit)
+}
+
+// O8: the PATH new serves with is the one its renderer bakes into every workload unit that sets
+// none (cmd/cerberus/serve.go leaves the systemd backend's PATH to the process's own). Filled with
+// old's pre-B daemon PATH, the shadow unit gives new exactly that PATH, and every workload unit new
+// then renders is byte for byte the one main rendered under it: the first apply after the handoff
+// rewrites nothing and restarts nothing.
+func TestDeployDescriptorKeepsWorkloadUnitsAsOldRenderedThem(t *testing.T) {
+	shadow := withOldPath(loadDescriptor(t, "cerberus-substrate.cerberus.yaml").Resources[0], fixturePath)
+	_, unit := render(t, fixtureHome, shadow)
+	servingPath := unitPath(unit)
+	if servingPath != fixturePath {
+		t.Fatalf("the shadow unit's PATH is %q; new must serve with old's pre-B daemon PATH %q verbatim", servingPath, fixturePath)
+	}
+	for _, c := range mainUnitCases(t) {
+		name, got := renderFixture(t, c.res, servingPath)
+		if name != c.unitName || got != string(c.golden) {
+			t.Errorf("%s: the unit new renders differs from main's (%s):\n%s", c.name, name, got)
+		}
+	}
+}
+
+// What O8 guards against: a serving PATH other than old's (here $NEW's directory first, as the
+// first fix had it, or the phase-B PATH with $LEGACY's directory first) changes the PATH line of
+// every workload unit that sets none, so the first apply under new would restart it.
+func TestAnotherServingPathBreaksRendererParity(t *testing.T) {
+	for _, servingPath := range []string{
+		fixtureHome + "/.local/libexec/cerberus-substrate:/usr/local/bin:/usr/bin:/bin",
+		"/opt/legacy/cerberus-legacy/0123abcd:" + fixturePath,
+	} {
+		changed := 0
+		for _, c := range mainUnitCases(t) {
+			if _, got := renderFixture(t, c.res, servingPath); got != string(c.golden) {
+				changed++
+			}
+		}
+		if changed == 0 {
+			t.Errorf("serving under %q changed no unit; the parity test above would not catch a wrong PATH", servingPath)
 		}
 	}
 }

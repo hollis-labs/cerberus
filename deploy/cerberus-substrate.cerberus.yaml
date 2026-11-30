@@ -13,8 +13,8 @@
 #   registry reports one warning (the resource names a project this file does not declare).
 # - No auto_start or auto_restart: old's monitor never starts new on its own; every start is a
 #   runbook step. The unit itself restarts on a crash (Restart=always, as every rendered unit).
-# - env PATH is set: without it the unit would get the PATH of old's daemon, which phase B pins
-#   with $LEGACY's directory first (runbook O8).
+# - env PATH is <OLD_DAEMON_PATH>, old's daemon PATH from before phase B (runbook A4, C1, O8): new's
+#   own PATH is what it renders into workload units, so it must be the one the live units carry.
 # - No labels: an unlabeled target is read as production, which this is.
 kind: cerberus-project/v1
 owner: cerberus-substrate
@@ -37,10 +37,12 @@ resources:
       mode: os_service
       supervisor: systemd_user
       env:
-        # $NEW's directory first, so a process new spawns that runs `cerberus` reaches new, never
-        # $LEGACY (old's daemon PATH, which phase B pins with $LEGACY's directory first, is not
-        # inherited). Only a leading ~/ is expanded, so only the first entry may use it.
-        PATH: ~/.local/libexec/cerberus-substrate:/usr/local/bin:/usr/bin:/bin
+        # The serving process's PATH is the PATH the renderer bakes into every workload unit that
+        # sets none (systemd.go renderUnit). It must be old's daemon PATH from before phase B, as
+        # the live units carry it, or the first apply under new rewrites and restarts them. That
+        # value is private: runbook A4 captures it and C1 writes it into the registered copy,
+        # which refuses to register while this placeholder is left.
+        PATH: <OLD_DAEMON_PATH>
         SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
         CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate
       port: 4786

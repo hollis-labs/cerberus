@@ -38,9 +38,9 @@ targets:
     symlinks:
       - path: ~/.local/libexec/cerberus-substrate/cerberus
     unit_dropins:
-      # "zz-" sorts after the phase B drop-in, so this ExecStart and PATH win while that one stays
-      # for the rollback. PATH puts $NEW's directory first: the B drop-in's PATH starts with
-      # $LEGACY's directory, and anything new spawns that runs `cerberus` must reach new.
+      # "zz-" sorts after the phase B drop-in, so this ExecStart wins while that one stays for the
+      # rollback. No PATH here: it is old's pre-B daemon PATH, a private value, written by runbook
+      # F3 as its own drop-in (zz-cerberus-substrate-path.conf) before this target is deployed.
       - unit: com.hollis-labs.cerberus.service
         name: zz-cerberus-substrate
         content: |
@@ -52,7 +52,6 @@ targets:
           ExecStart=%h/.local/libexec/cerberus-substrate/cerberus serve
           Environment=SUBSTRATE_CONFIG=%h/.config/cerberus/substrate.yaml
           Environment=CERBERUS_DATA_DIR=%h/.local/share/cerberus-substrate
-          Environment=PATH=%h/.local/libexec/cerberus-substrate:/usr/local/bin:/usr/bin:/bin
     preflight:
       - {kind: sqlite_backup, db: ~/.local/share/cerberus-substrate/cerberus.db, dest: "{backup_dir}/cerberus.pre-{version}.db"}
       - {kind: migration_check, db: ~/.local/share/cerberus-substrate/cerberus.db}

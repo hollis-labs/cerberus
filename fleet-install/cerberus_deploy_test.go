@@ -72,8 +72,8 @@ func TestCerberusSubstrateDeployYAML(t *testing.T) {
 			run = i
 		}
 	}
-	if !strings.Contains(d.Content, "\nEnvironment=PATH=%h/.local/libexec/cerberus-substrate:") {
-		t.Errorf("drop-in must set PATH with $NEW's directory first (the phase B drop-in's PATH starts with $LEGACY's):\n%s", d.Content)
+	if strings.Contains(d.Content, "PATH=") {
+		t.Errorf("the public drop-in must not set PATH: it is the old daemon's PATH from before phase B, a private value the runbook writes as its own drop-in:\n%s", d.Content)
 	}
 	if reset < 0 || run < reset {
 		t.Errorf("drop-in must reset ExecStart, then run the link:\n%s", d.Content)

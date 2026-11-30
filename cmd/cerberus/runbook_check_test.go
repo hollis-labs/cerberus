@@ -371,12 +371,15 @@ var legacyNeedsAck = map[string]bool{
 var standbySection = regexp.MustCompile(`^(D[2-9]|E[0-9]*)[a-z]?\.`)
 
 func TestCutoverRunbookCommandsExist(t *testing.T) {
-	cmds, _, _ := runbookCommands(t)
+	cmds, blocks, _ := runbookCommands(t)
 	root := fullTree(t)
 	legacy := readLegacyTree(t)
 	var nNew, nLegacy int
 	for _, c := range cmds {
 		where := fmt.Sprintf("runbook line %d (%s): %s", c.line, c.section, strings.TrimSpace(c.text))
+		if (c.prog == "$NEW" || c.prog == "$LEGACY") && len(c.words) >= 2 && c.words[0] == "register" && !placeholderChecked(blocks, c.line, c.words[1]) {
+			t.Errorf("%s: no `! grep -q '<OLD_DAEMON_PATH>' %s` precedes this register in its block (runbook O8)", where, c.words[1])
+		}
 		switch c.prog {
 		case "cerberus":
 			t.Errorf("%s: a bare `cerberus` runs whichever build is on PATH; write $NEW or $LEGACY", where)
@@ -530,6 +533,25 @@ func testedBefore(blocks []rbBlock, n int, path string) bool {
 		for _, l := range b.lines[:n-b.start] {
 			for _, seg := range shellSegments(l) {
 				if len(seg) >= 3 && seg[0] == "test" && seg[1] == "-f" && seg[2] == path {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// placeholderChecked reports whether `! grep -q '<OLD_DAEMON_PATH>' <file>` precedes runbook line n
+// in n's block: the descriptor copy about to be registered carries old's daemon PATH, not the
+// placeholder.
+func placeholderChecked(blocks []rbBlock, n int, file string) bool {
+	for _, b := range blocks {
+		if n < b.start || n >= b.start+len(b.lines) {
+			continue
+		}
+		for _, l := range b.lines[:n-b.start] {
+			for _, seg := range shellSegments(l) {
+				if len(seg) == 5 && seg[0] == "!" && seg[1] == "grep" && seg[2] == "-q" && seg[3] == "<OLD_DAEMON_PATH>" && seg[4] == file {
 					return true
 				}
 			}
