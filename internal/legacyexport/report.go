@@ -170,6 +170,9 @@ type TelemetryReport struct {
 	SQLiteSequence int64            `json:"sqlite_sequence_host_events,omitempty"`
 	IntegrityCheck string           `json:"integrity_check,omitempty"`
 	HostDumpSHA256 string           `json:"host_dump_sha256,omitempty"`
+	// NotCarried is table.column for each column old's main.db does not have (an old build from
+	// before main's migrations 009/010): new's values there are not written back.
+	NotCarried []string `json:"not_carried,omitempty"`
 }
 
 // LegacyFilesReport is --check-legacy-files.

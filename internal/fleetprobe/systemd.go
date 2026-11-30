@@ -56,7 +56,7 @@ func runningUnits(ctx context.Context, user bool) ([]unitInfo, error) {
 func systemctl(ctx context.Context, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(cctx, "systemctl", args...).Output()
+	b, err := exec.CommandContext(cctx, "systemctl", args...).Output() //nolint:gosec // G204: systemctl, with arguments this package composes (unit names systemctl listed)
 	return string(b), err
 }
 

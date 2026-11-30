@@ -14,9 +14,37 @@ import (
 	"github.com/hollis-labs/cerberus/internal/legacyimport/hostdump"
 )
 
-// wantVersions is the old schema_migrations set the import accepts (R3): 4 is the bootstrap the
-// old store never records, and 003's table was dropped by 005.
-var wantVersions = []int{1, 2, 3, 5, 6, 7, 8}
+// acceptedVersions are the old schema_migrations sets the import accepts (R3): 4 is the bootstrap
+// the old store never records, and 003's table was dropped by 005. 009 (#127) and 010 (#128) only
+// add nullable host_samples columns (hostdump's Added); a database from before them imports with
+// NULL there, as the old build's own migration would leave its rows.
+var acceptedVersions = [][]int{
+	{1, 2, 3, 5, 6, 7, 8},
+	{1, 2, 3, 5, 6, 7, 8, 9},
+	{1, 2, 3, 5, 6, 7, 8, 9, 10},
+}
+
+// acceptedSet is the accepted set versions is, or nil.
+func acceptedSet(versions []int) []int {
+	for _, v := range acceptedVersions {
+		if reflect.DeepEqual(versions, v) {
+			return v
+		}
+	}
+	return nil
+}
+
+// expectedColumns is t's columns as the old schema at version top has them.
+func expectedColumns(t hostdump.Table, top int) []string {
+	var out []string
+	for _, c := range t.Columns {
+		if v, added := t.Added[c]; added && v > top {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
 
 // emptyTables are the old tables that must hold no rows (R2): an absent table holds none. Any
 // other table whose name starts with one of emptyPrefixes is held to the same rule.
@@ -119,8 +147,11 @@ func inspectOldDB(ctx context.Context, path string, r *Report) (*MainDBReport, e
 		rep.SchemaVersions = append(rep.SchemaVersions, v)
 	}
 	_ = rows.Close()
-	if !reflect.DeepEqual(rep.SchemaVersions, wantVersions) {
-		r.refuse("--old-db %s has schema_migrations versions %v; the import accepts exactly %v (main's migrations 001 to 008, 004 being the bootstrap)", path, rep.SchemaVersions, wantVersions)
+	top := 0
+	if set := acceptedSet(rep.SchemaVersions); set == nil {
+		r.refuse("--old-db %s has schema_migrations versions %v; the import accepts exactly one of %v (main's migrations 001 to 008, 004 being the bootstrap, then 009 and 010)", path, rep.SchemaVersions, acceptedVersions)
+	} else {
+		top = set[len(set)-1]
 	}
 
 	var unknown []string
@@ -165,7 +196,7 @@ func inspectOldDB(ctx context.Context, path string, r *Report) (*MainDBReport, e
 		if cerr != nil {
 			return nil, cerr
 		}
-		want := append([]string(nil), t.Columns...)
+		want := expectedColumns(t, top)
 		sort.Strings(want)
 		sort.Strings(cols)
 		if !reflect.DeepEqual(cols, want) {
@@ -284,12 +315,17 @@ func verifyHostTables(ctx context.Context, newPath, oldPath string, rep *MainDBR
 		if err = conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM old."+hostdump.Quote(t.Name)).Scan(&oldCount); err != nil {
 			return err
 		}
-		cols := t.ColumnList()
+		// Old's columns from before 009/010 compare as NULL, as the import wrote them.
+		oldCols, perr := hostdump.Present(ctx, conn, "old", t)
+		if perr != nil {
+			return perr
+		}
+		cols := map[string]string{"old": t.Exprs(oldCols), "main": t.ColumnList()}
 		for _, dir := range []struct {
 			a, b string
 			dst  *int64
 		}{{"old", "main", &tr.ExceptOldNew}, {"main", "old", &tr.ExceptNewOld}} {
-			q := "SELECT COUNT(*) FROM (SELECT " + cols + " FROM " + dir.a + "." + hostdump.Quote(t.Name) + " EXCEPT SELECT " + cols + " FROM " + dir.b + "." + hostdump.Quote(t.Name) + ")"
+			q := "SELECT COUNT(*) FROM (SELECT " + cols[dir.a] + " FROM " + dir.a + "." + hostdump.Quote(t.Name) + " EXCEPT SELECT " + cols[dir.b] + " FROM " + dir.b + "." + hostdump.Quote(t.Name) + ")"
 			if err = conn.QueryRowContext(ctx, q).Scan(dir.dst); err != nil {
 				return err
 			}

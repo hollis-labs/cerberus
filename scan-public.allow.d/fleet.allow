@@ -1,0 +1,8 @@
+# Main's fleet and Ops packages, carried by the main sync of 2026-11-30 (internal/fleetprobe,
+# internal/opsref). The values are fixtures and defaults, none a credential or a real user's path;
+# the wording follows legacy.allow (CW-20261114-0119).
+# Lines are RULE-ID PATH-GLOB REASON; allowlisted findings are still printed by the scan.
+
+credentials-in-url internal/fleetprobe/fleetprobe_test.go test fixture: a fake credential-shaped string that exercises redaction or secret detection; not a real credential
+home-path-macos internal/fleetprobe/fleetprobe_test.go test fixture home path (a made-up user directory); not a real user
+secret-assignment internal/opsref/opsref.go the default path of the token file the Ops sink reads; a file path, not a credential

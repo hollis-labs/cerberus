@@ -26,11 +26,11 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 func TestRepoIndexBehindAndMergedPRs(t *testing.T) {
 	root := t.TempDir()
 	origin := filepath.Join(root, "origin")
-	if err := os.MkdirAll(origin, 0o755); err != nil {
+	if err := os.MkdirAll(origin, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	gitIn(t, origin, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(origin, "go.mod"), []byte("module example.invalid/svc\n\ngo 1.22\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(origin, "go.mod"), []byte("module example.invalid/svc\n\ngo 1.22\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	gitIn(t, origin, "add", ".")

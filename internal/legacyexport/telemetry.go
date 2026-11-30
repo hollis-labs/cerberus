@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hollis-labs/cerberus/internal/legacyimport/hostdump"
@@ -56,6 +57,10 @@ func (x *export) telemetry(ctx context.Context) error {
 	if err := x.save(); err != nil {
 		return err
 	}
+	if len(rep.NotCarried) > 0 {
+		x.r.step(StepTelemetry, StatusDone, true, "inserted %v, updated %v, kept old's newer %v; integrity_check %s; not carried (old's main.db predates them): %v", rep.Inserted, rep.Updated, rep.KeptOld, rep.IntegrityCheck, rep.NotCarried)
+		return nil
+	}
 	x.r.step(StepTelemetry, StatusDone, true, "inserted %v, updated %v, kept old's newer %v; integrity_check %s", rep.Inserted, rep.Updated, rep.KeptOld, rep.IntegrityCheck)
 	return nil
 }
@@ -81,11 +86,18 @@ type hostRow struct {
 	tag  string
 }
 
-func readRows(ctx context.Context, q hostdump.Querier, t hostdump.Table) ([]hostRow, map[string]hostRow, error) {
+// readRows reads t's rows. A column not in keep (one old's main.db does not have) reads as
+// NULL on either side, so it is neither compared nor written.
+func readRows(ctx context.Context, q hostdump.Querier, t hostdump.Table, keep []string) ([]hostRow, map[string]hostRow, error) {
 	var list []hostRow
 	byKey := map[string]hostRow{}
 	keyIdx := keyIndexes(t)
 	err := hostdump.Rows(ctx, q, "", t, func(vals []any) error {
+		for i, c := range t.Columns {
+			if !slices.Contains(keep, c) {
+				vals[i] = nil
+			}
+		}
 		tags := make([]string, len(vals))
 		for i, v := range vals {
 			s, err := hostdump.Tag(v)
@@ -175,10 +187,28 @@ func mergeHostTables(ctx context.Context, q hostdump.Querier, oldPath string, m 
 		return hostdump.State{}, err
 	}
 
+	// The columns old's main.db has. An old build from before main's migrations 009/010 has
+	// no place for what they added: those columns of new's rows are not carried, and the
+	// report names them.
+	have := map[string][]string{}
+	for _, t := range hostdump.Tables {
+		cols, perr := hostdump.Present(ctx, conn, "", t)
+		if perr != nil {
+			return hostdump.State{}, fmt.Errorf("read old's %s columns: %w", t.Name, perr)
+		}
+		have[t.Name] = cols
+		for _, c := range t.Missing(cols) {
+			if _, added := t.Added[c]; !added {
+				return hostdump.State{}, fmt.Errorf("old's main.db %s has no column %s", t.Name, c)
+			}
+			rep.NotCarried = append(rep.NotCarried, t.Name+"."+c)
+		}
+	}
+
 	// new's rows, read before old is locked.
 	newRows := map[string][]hostRow{}
 	for _, t := range hostdump.Tables {
-		list, _, rerr := readRows(ctx, q, t)
+		list, _, rerr := readRows(ctx, q, t, have[t.Name])
 		if rerr != nil {
 			return hostdump.State{}, fmt.Errorf("read new's %s: %w", t.Name, rerr)
 		}
@@ -199,7 +229,7 @@ func mergeHostTables(ctx context.Context, q hostdump.Querier, oldPath string, m 
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	merge := &merger{ctx: ctx, conn: conn, rep: rep}
+	merge := &merger{ctx: ctx, conn: conn, rep: rep, have: have}
 	if err = merge.run(newRows, newSeqs, m); err != nil {
 		return hostdump.State{}, err
 	}
@@ -217,15 +247,25 @@ type merger struct {
 	ctx  context.Context
 	conn *sql.Conn
 	rep  *TelemetryReport
+	// have is, per table, the columns old's main.db has: the only ones written.
+	have map[string][]string
 	// expected is, per table, what old must hold for each key new has after the merge (status
 	// and rollup state); the append tables need only new's rows present.
 	expected map[string]map[string]string
 }
 
 func (g *merger) insert(t hostdump.Table, vals []any) error {
-	marks := strings.TrimSuffix(strings.Repeat("?, ", len(t.Columns)), ", ")
+	var cols []string
+	var args []any
+	for i, c := range t.Columns {
+		if slices.Contains(g.have[t.Name], c) {
+			cols = append(cols, hostdump.Quote(c))
+			args = append(args, vals[i])
+		}
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(cols)), ", ")
 	// Identifiers from hostdump.Tables, quoted; every value is a bound parameter.
-	_, err := g.conn.ExecContext(g.ctx, "INSERT INTO "+hostdump.Quote(t.Name)+" ("+t.ColumnList()+") VALUES ("+marks+")", vals...) //nolint:gosec // as above
+	_, err := g.conn.ExecContext(g.ctx, "INSERT INTO "+hostdump.Quote(t.Name)+" ("+strings.Join(cols, ", ")+") VALUES ("+marks+")", args...) //nolint:gosec // as above
 	if err == nil {
 		g.rep.Inserted[t.Name]++
 	}
@@ -244,6 +284,9 @@ func (g *merger) update(t hostdump.Table, vals []any) error {
 		if isKey {
 			where = append(where, hostdump.Quote(c)+" = ?")
 			keyArgs = append(keyArgs, vals[i])
+			continue
+		}
+		if !slices.Contains(g.have[t.Name], c) {
 			continue
 		}
 		sets = append(sets, hostdump.Quote(c)+" = ?")
@@ -265,7 +308,7 @@ func (g *merger) run(newRows map[string][]hostRow, newSeqs map[string]int64, m d
 	g.expected = map[string]map[string]string{}
 	old := map[string]map[string]hostRow{}
 	for _, t := range hostdump.Tables {
-		_, byKey, err := readRows(g.ctx, g.conn, t)
+		_, byKey, err := readRows(g.ctx, g.conn, t, g.have[t.Name])
 		if err != nil {
 			return fmt.Errorf("read old's %s: %w", t.Name, err)
 		}
@@ -431,7 +474,7 @@ func (g *merger) run(newRows map[string][]hostRow, newSeqs map[string]int64, m d
 // and integrity_check passes.
 func (g *merger) verify(newRows map[string][]hostRow, newSeqs map[string]int64) error {
 	for _, t := range hostdump.Tables {
-		_, byKey, err := readRows(g.ctx, g.conn, t)
+		_, byKey, err := readRows(g.ctx, g.conn, t, g.have[t.Name])
 		if err != nil {
 			return err
 		}
