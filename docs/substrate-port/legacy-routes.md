@@ -138,7 +138,7 @@ No client key holds `cerberus.approve`; the server refuses it on any key (decisi
 
    *Note (observe mode, not a contract change):* until supervision moves to the new build (slice 5), it reports
    what observation gives. These `omitempty` fields stay absent:
-   - in L2: `operator_stopped`, `artifact_installed`, `artifact_stale`, `recommended_action`;
+   - in L2: `artifact_installed`, `artifact_stale`, `recommended_action`;
    - in L3: the `launchd_*` detail, the `artifact_*` fields and the dependency and config warnings. The
      `systemd_*` fields are filled for a systemd user unit the user manager answers for (state, result, pid,
      exit status, restarts, diagnosis and highlights, from `systemctl --user show`);
@@ -147,6 +147,13 @@ No client key holds `cerberus.approve`; the server refuses it on any key (decisi
    - in L9: nothing. Since slice 9 part 2 each view carries the host monitor's `status` (from the Telemetry store) when the monitor has recorded one, as the old daemon's did.
 
    The shapes and field names are unchanged.
+
+   *Note (rehearsal fixes, 2026-11-30):* `operator_stopped` is the operator's pause mark, reported as the old
+   build reported it, in observe mode too: on every locally supervised row of `GET /api/resources`, in L2, L3 and
+   L1's `resources[]` (and the portfolio's deployments); `true` or absent, never on a handle (ssh, docker). It is
+   read where the pause lives: in observe mode old still owns it, so it is old's marks in the adopted root
+   (`paused`, `paused.<id>`, read only); in supervise mode it is new's pause state, which `migrate-from` filled
+   from those marks.
 4. Paths in L3 to L6 (`log_path`, `install_root`, `artifact_path`, unit paths) are unchanged, because the install
    root is adopted in place.
 5. `details.approval.approve_with` on an `approval_pending` refusal now reads

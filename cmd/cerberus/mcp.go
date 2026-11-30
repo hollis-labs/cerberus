@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/spf13/cobra"
@@ -43,7 +44,14 @@ func (c *cerberus) mcpCmd(ctx context.Context) *cobra.Command {
 			client.header = func(ctx context.Context) http.Header {
 				return http.Header{api.MCPClientHeader: {cmcp.ClientFrom(ctx)}}
 			}
-			if err := cmcp.Register(c.app, apiBackend{c: client}); err != nil {
+			backend := apiBackend{c: client}
+			if err := cmcp.Register(c.app, backend); err != nil {
+				return err
+			}
+			// The plugin operations the operator exposed, as main's startPluginToolSync: polled
+			// from the serving Cerberus, so a load or unload reaches the client through
+			// tools/list_changed without restarting anything.
+			if _, err := cmcp.ServePluginTools(ctx, c.app, backend, pluginToolLog); err != nil {
 				return err
 			}
 			return smcp.ServeStdio(ctx, c.app, smcp.StdioOptions{LocalTrust: true, LocalScopes: stdioScopes})
@@ -63,4 +71,10 @@ func (b apiBackend) Do(ctx context.Context, method, path string, in, out any) er
 		return &cmcp.Refusal{Status: ae.Status, Code: ae.Code, Message: ae.Message, Approval: ae.Approval}
 	}
 	return err
+}
+
+// pluginToolLog logs the generated plugin tools' changes and refusals (stderr: stdout is the
+// protocol under `cerberus mcp`).
+func pluginToolLog(format string, args ...any) {
+	slog.Info("mcp.plugin_tools", "message", fmt.Sprintf(format, args...))
 }

@@ -196,14 +196,25 @@ func (m *migration) preflightAudit() error {
 		r.refuse("the snapshot's audit chain does not verify against the old anchor: %s", verdict)
 	}
 	newAccount := filepath.Join(o.DataDir, "audit")
-	existing, _, present, err := readAnchor(newAccount)
+	replace := o.ReplaceStaleAnchor != ""
+	if replace && filepath.Clean(o.ReplaceStaleAnchor) != newAccount {
+		r.refuse("--replace-stale-anchor names %s, but this run's new anchor account is %s (the data directory's audit/)", o.ReplaceStaleAnchor, newAccount)
+		return nil
+	}
+	existing, staleHead, present, err := readAnchor(newAccount)
 	switch {
 	case err != nil && present:
 		r.refuse("the keychain already holds an unreadable %s item for %s: %v", auditchain.AnchorService, newAccount, err)
 	case err != nil:
 		return err
+	case present && existing != raw && replace:
+		// The preflight refuses a data directory that is not absent or empty, so no chain at
+		// <data> is anchored by this item: it is a previous attempt's, moved aside with its data.
+		m.staleAnchorRaw = existing
+		m.staleAnchor = &StaleAnchor{Account: newAccount, Seq: staleHead.Seq, Hash: staleHead.Hash}
+		r.warn("the keychain's %s item for %s (head seq %d) anchors no chain in the data directory, which is absent or empty: replaced with the snapshot's head, as --replace-stale-anchor names it", auditchain.AnchorService, newAccount, staleHead.Seq)
 	case present && existing != raw:
-		r.refuse("the keychain already holds a different %s item for %s: another chain was anchored there; remove it only if you know whose it is", auditchain.AnchorService, newAccount)
+		r.refuse("the keychain already holds a different %s item for %s: another chain was anchored there. If it is a previous attempt's (its data directory moved aside after a rollback), run again with --replace-stale-anchor %s; otherwise find whose it is", auditchain.AnchorService, newAccount, newAccount)
 	case present:
 		m.newAnchorSame = true
 		r.warn("the keychain already holds this head for %s (a previous run); it is kept", newAccount)

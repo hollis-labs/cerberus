@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -120,6 +121,11 @@ func TestEveryRouteHasAScope(t *testing.T) {
 			t.Errorf("%s %s: scope %q known=%v, want %q", rt.Method, concrete, got, known, rt.Scope)
 		}
 	}
+	for path, want := range map[string]string{"/api/fleet/inventory": ScopeRead, "/api/hosts/_fleet_snapshot": ScopeRead} {
+		if got, _ := table.ForRoute(http.MethodGet, path); got != want {
+			t.Errorf("GET %s: scope %q, want %q", path, got, want)
+		}
+	}
 	for _, p := range [][2]string{{"GET", "/api/admin"}, {"DELETE", "/api/resources/x/status"}, {"PUT", "/api/hosts"}} {
 		if _, known := table.ForRoute(p[0], p[1]); known {
 			t.Errorf("%s %s is mapped but not declared", p[0], p[1])
@@ -127,10 +133,11 @@ func TestEveryRouteHasAScope(t *testing.T) {
 	}
 	// The verbs carry the plan's scopes: remove is admin, the rest operate, reads read.
 	for path, want := range map[string]string{
-		"/api/resources/x/reload": ScopeOperate, "/api/resources/x/remove": ScopeAdmin,
+		"/api/resources/x/reload": ScopeOperate, "/api/resources/x/remove": ScopeAdmin, "/api/deploys/record": ScopeOperate,
 		"/api/approvals/x/decide": ScopeApprove,
 		"/api/brakes/lockdown":    ScopeAdmin, "/api/brakes/lockdown/lift": ScopeAdmin, "/api/brakes/freeze": ScopeAdmin,
 		"/api/brakes/freeze/x/lift": ScopeAdmin, "/api/brakes/suspensions/x/reset": ScopeAdmin,
+		"/api/fleet/stage-probe": ScopeAdmin,
 	} {
 		if got, _ := table.ForRoute(http.MethodPost, path); got != want {
 			t.Errorf("POST %s: scope %q, want %q", path, got, want)
@@ -308,7 +315,7 @@ func TestKeyGuardRefusesApproveOnKeys(t *testing.T) {
 		reached = true
 		b, _ := io.ReadAll(r.Body)
 		_, _ = w.Write(b)
-	}))
+	}), nil)
 	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes", "/api/identity/me/keys"} {
 		for _, scopes := range []string{`["*"]`, `["cerberus.*"]`, `["cerberus.read","cerberus.approve"]`, `[" cerberus.approve "]`} {
 			reached = false
@@ -327,5 +334,116 @@ func TestKeyGuardRefusesApproveOnKeys(t *testing.T) {
 		if !reached || rec.Body.String() != body {
 			t.Errorf("POST %s with grantable scopes: reached=%v body=%q (the body must pass through unchanged)", path, reached, rec.Body.String())
 		}
+	}
+}
+
+// The key names that set the channel (cerberus-cli via cli, cerberus-mcp via mcp_stdio) are
+// reserved: a second live key with one is refused naming the live key, as is a reserved-name
+// key holding a scope beyond read, operate and admin; another name, or a reserved one no live
+// key holds, passes.
+func TestKeyGuardReservesChannelKeyNames(t *testing.T) {
+	live := []LiveKey{{ID: "k_cli1", Name: CLIKeyName}, {ID: "k_other", Name: "reader"}}
+	reached := false
+	h := KeyGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusCreated)
+	}), func(context.Context) ([]LiveKey, error) { return live, nil })
+	post := func(path, body string) *httptest.ResponseRecorder {
+		reached = false
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		return rec
+	}
+	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes", "/api/identity/me/keys"} {
+		for body, want := range map[string]string{
+			`{"name":"cerberus-cli","scopes":["cerberus.read"]}`:                        "k_cli1",
+			`{"name":" cerberus-cli ","scopes":["cerberus.read"]}`:                      "k_cli1",
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","identity.admin"]}`:       `not \"identity.admin\"`,
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","x"]}`: `not \"x\"`,
+		} {
+			rec := post(path, body)
+			if rec.Code != 409 || reached || !strings.Contains(rec.Body.String(), `"code":"key_name_reserved"`) || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("POST %s %s = %d reached=%v %s, want 409 key_name_reserved naming %s", path, body, rec.Code, reached, rec.Body.String(), want)
+			}
+		}
+		for _, body := range []string{
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","cerberus.admin"]}`,
+			`{"name":"reader","scopes":["cerberus.read"]}`,
+			`{"name":"cerberus-cli-2","scopes":["cerberus.read","identity.admin"]}`,
+		} {
+			if rec := post(path, body); !reached || rec.Code != 201 {
+				t.Errorf("POST %s %s = %d reached=%v, want it passed through", path, body, rec.Code, reached)
+			}
+		}
+	}
+	// A key list that cannot be read refuses a reserved name rather than guess.
+	broken := KeyGuard(http.NotFoundHandler(), func(context.Context) ([]LiveKey, error) { return nil, errors.New("db down") })
+	rec := httptest.NewRecorder()
+	broken.ServeHTTP(rec, httptest.NewRequest("POST", "/api/identity/keys", strings.NewReader(`{"name":"cerberus-mcp","scopes":["cerberus.read"]}`)))
+	if rec.Code != 500 {
+		t.Errorf("an unreadable key list: %d %s, want 500", rec.Code, rec.Body.String())
+	}
+}
+
+// pausedObserver is fixedObserver with the operator's pause marks on the ids in paused.
+type pausedObserver struct{ paused map[string]bool }
+
+func (p pausedObserver) Observe(ctx context.Context, r config.ResourceDef) Observation {
+	obs := fixedObserver{}.Observe(ctx, r)
+	obs.OperatorStopped = p.paused[r.ID]
+	return obs
+}
+
+// operator_stopped is the observation's pause mark, set as the old build set it: on every locally
+// supervised resource in L1, L2, L3 and the health rows, true or absent; a handle (ssh, docker)
+// never carries it.
+func TestOperatorStoppedFollowsThePauseMark(t *testing.T) {
+	obs := pausedObserver{paused: map[string]bool{}}
+	a, err := New(Options{
+		Resources: func() ([]config.ResourceDef, error) { return fixture(), nil },
+		Observer:  obs,
+		Hosts:     FileHosts{HostsPath: filepath.Join(t.TempDir(), "hosts.yaml"), StatePath: filepath.Join(t.TempDir(), "hosts.json")},
+		Home:      t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a.Mux()
+	stopped := func() map[string]bool {
+		t.Helper()
+		code, body := do(t, h, "GET", "/api/resources", nil)
+		var list []map[string]any
+		if code != 200 || json.Unmarshal([]byte(body), &list) != nil {
+			t.Fatalf("GET /api/resources = %d %s", code, body)
+		}
+		out := map[string]bool{}
+		for _, row := range list {
+			if row["operator_stopped"] == true {
+				out[row["id"].(string)] = true
+			}
+		}
+		return out
+	}
+	if got := stopped(); len(got) != 0 {
+		t.Fatalf("no mark: operator_stopped on %v", got)
+	}
+	obs.paused["dev"] = true
+	if got := stopped(); len(got) != 1 || !got["dev"] {
+		t.Fatalf("dev paused: operator_stopped on %v, want [dev]", got)
+	}
+	for _, p := range []string{"/api/resources/dev/status", "/api/resources/dev/inspect"} {
+		if code, body := do(t, h, "GET", p, nil); code != 200 || !strings.Contains(body, `"operator_stopped":true`) {
+			t.Fatalf("GET %s = %d %s", p, code, body)
+		}
+	}
+	if code, body := do(t, h, "GET", "/api/resources/web/status", nil); code != 200 || strings.Contains(body, `"operator_stopped"`) {
+		t.Fatalf("an unpaused resource carries operator_stopped = %d %s", code, body)
+	}
+	if code, body := do(t, h, "GET", "/api/health?resource_id=dev", nil); code != 200 || !strings.Contains(body, `"operator_stopped":true`) {
+		t.Fatalf("health = %d %s", code, body)
+	}
+	obs.paused["box"] = true
+	if got := stopped(); len(got) != 1 || got["box"] {
+		t.Fatalf("a handle carries operator_stopped: %v", got)
 	}
 }

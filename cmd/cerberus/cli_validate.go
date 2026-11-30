@@ -68,6 +68,12 @@ func validateOneFile(out, errOut io.Writer, indexPath, path string) error {
 			return loadErr
 		}
 		result = registry.ValidateProjectConfig(pc)
+		if problems := registry.EnvPathProblems(pc); len(problems) > 0 {
+			for _, p := range problems {
+				_, _ = fmt.Fprintf(errOut, "  error: %s\n", p)
+			}
+			return fmt.Errorf("%s has %d error(s)", path, len(problems))
+		}
 	case registry.BundleKind:
 		bundle, loadErr := registry.LoadBundle(path)
 		if loadErr != nil {

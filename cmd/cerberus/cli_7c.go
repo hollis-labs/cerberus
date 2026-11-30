@@ -27,6 +27,11 @@ func (c *cerberus) addFollowUpCommands(root *cobra.Command) error {
 	root.AddCommand(c.whoamiCommand())
 	root.AddCommand(c.policyCommands()...)
 	root.AddCommand(c.dataCommand())
+	root.AddCommand(c.fleetCommand())
+	// Slice 8b's verbs: components, pipelines, portfolio health, and schedule (the scheduler is
+	// off, so its verbs answer unavailable). The host writes, actions and capacity are under
+	// `host` (hostCommand).
+	root.AddCommand(componentCommand(client), pipelineCommand(client), portfolioCommand(client), scheduleCommand())
 	return addPendingCommands(root, pendingSpecs)
 }
 

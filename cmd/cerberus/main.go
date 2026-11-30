@@ -19,6 +19,7 @@ import (
 
 	gmcp "github.com/hollis-labs/libs/mcp/plugin-mcp/go-mcp/server"
 	"github.com/hollis-labs/substrate/boot"
+	"github.com/hollis-labs/substrate/module"
 	"github.com/hollis-labs/substrate/modules/cli"
 	"github.com/hollis-labs/substrate/modules/database"
 	smcp "github.com/hollis-labs/substrate/modules/mcp"
@@ -44,8 +45,12 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Getenv, os.Args[1:]); err != nil {
 		// Once, as main's did: the root silences cobra's own print, and the text goes through
-		// the redactor's regex net.
-		fmt.Fprintln(os.Stderr, "Error:", redact.ErrorText(err))
+		// the redactor's regex net. An error a verb already wrote as JSON (schedule --json) is
+		// not printed again.
+		var reported *reportedCommandError
+		if !errors.As(err, &reported) {
+			fmt.Fprintln(os.Stderr, "Error:", redact.ErrorText(err))
+		}
 		stop()
 		os.Exit(exitCode(err))
 	}
@@ -101,6 +106,7 @@ func rootCommand(ctx context.Context, c *cerberus) *cobra.Command {
 	rootCmd.Args = unknownCommand
 	rootCmd.AddCommand(serve, auditCmd(), c.mcpCmd(ctx))
 	rootCmd.AddCommand(c.readCommands()...)
+	rootCmd.AddCommand(deployCommand(func() (*apiClient, error) { return newAPIClient(c.app, c.home) }))
 	rootCmd.AddCommand(c.brakeCommands()...)
 	rootCmd.AddCommand(c.pluginCommands()...)
 	rootCmd.AddCommand(c.runSecretsCmd(), c.secretsCommand())
@@ -111,7 +117,7 @@ func rootCommand(ctx context.Context, c *cerberus) *cobra.Command {
 		// parity test.
 		panic(err)
 	}
-	guardKeyCreate(rootCmd)
+	guardKeyCreate(rootCmd, c.app)
 	return rootCmd
 }
 
@@ -133,8 +139,10 @@ func unknownCommand(cmd *cobra.Command, args []string) error {
 }
 
 // guardKeyCreate refuses `cerberus identity key create` with a scope no machine credential may
-// hold (api.RefusedKeyScope): the offline path gets the same rule as the HTTP one.
-func guardKeyCreate(root *cobra.Command) {
+// hold (api.RefusedKeyScope), or a reserved name a live key already holds or with scopes beyond
+// read, operate and admin (api.RefusedKeyName): the offline path gets the same rules as the
+// HTTP one. app's database lists the live keys; it is started for key create (needsData).
+func guardKeyCreate(root *cobra.Command, app *module.App) {
 	create, _, err := root.Find([]string{"identity", "key", "create"})
 	if err != nil || create == nil || create.Name() != "create" {
 		return
@@ -146,6 +154,17 @@ func guardKeyCreate(root *cobra.Command) {
 			if why := api.RefusedKeyScope(s); why != "" {
 				return errors.New(why)
 			}
+		}
+		name, _ := cmd.Flags().GetString("name")
+		var live []api.LiveKey
+		if st := database.From(app); st != nil && api.ReservedKeyName(name) {
+			var err error
+			if live, err = api.StoreLiveKeys(st)(cmd.Context()); err != nil {
+				return err
+			}
+		}
+		if why := api.RefusedKeyName(name, scopes, live); why != "" {
+			return errors.New(why)
 		}
 		if prev != nil {
 			return prev(cmd, args)

@@ -174,6 +174,9 @@ func (r *Registry) collect(path, via string, seenManifest map[string]bool) ([]In
 		if unknown := result.UnknownFieldIssues(); len(unknown) > 0 {
 			return nil, unknownFieldError(path, unknown)
 		}
+		if problems := EnvPathProblems(pc); len(problems) > 0 {
+			return nil, fmt.Errorf("invalid project config %s: %s", path, problems[0])
+		}
 		return []IndexEntry{{
 			Owner:        pc.Owner,
 			Namespace:    pc.Namespace,

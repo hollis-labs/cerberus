@@ -103,9 +103,27 @@ type scopedSSH struct {
 	lookup gate.ResourceLookup
 }
 
-func (s scopedSSH) Exec(ctx context.Context, res *resource.Resource, command string) (*sshconn.ExecResult, error) {
-	_, resolved := gate.AuditTarget(gate.Spec{Connector: "ssh", Operation: "exec", Op: hostProbe, Known: true,
+// hostStage is the contract a probe staging's credentials resolve under: a write of the host
+// (hostmon.WithWriteIntent, fleet stage-probe).
+var hostStage = contract.Operation{Name: "fleet_stage_probe", Effect: contract.EffectWrite,
+	Target: contract.TargetDescriptor{Kind: "host", From: []string{"name"}}}
+
+// scoped is ctx with the credential scope of a call on res: a probe's read, or a staging's write.
+func (s scopedSSH) scoped(ctx context.Context, res *resource.Resource) context.Context {
+	op := hostProbe
+	if hostmon.WriteIntent(ctx) {
+		op = hostStage
+	}
+	_, resolved := gate.AuditTarget(gate.Spec{Connector: "ssh", Operation: "exec", Op: op, Known: true,
 		Config: map[string]any{"id": res.ID}, Resources: s.lookup})
-	ctx = secrets.WithCredentialScope(ctx, secrets.CredentialScope{Access: secrets.AccessFor(hostProbe.Effect, false), Target: resolved})
-	return s.c.Exec(ctx, res, command)
+	return secrets.WithCredentialScope(ctx, secrets.CredentialScope{Access: secrets.AccessFor(op.Effect, false), Target: resolved})
+}
+
+func (s scopedSSH) Exec(ctx context.Context, res *resource.Resource, command string) (*sshconn.ExecResult, error) {
+	return s.c.Exec(s.scoped(ctx, res), res, command)
+}
+
+// Put uploads a file (fleet stage-probe), its credentials resolved as the call's.
+func (s scopedSSH) Put(ctx context.Context, res *resource.Resource, localPath, remotePath string) (*sshconn.TransferResult, error) {
+	return s.c.Put(s.scoped(ctx, res), res, localPath, remotePath)
 }

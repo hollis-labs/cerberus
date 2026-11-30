@@ -95,6 +95,24 @@ func TestRefusalsWriteNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "a different new anchor names the option", want: "--replace-stale-anchor", setup: func(t *testing.T, f *legacyimporttest.Fixture, _ *legacyimport.Options) {
+			if err := secrets.KeyringSet(auditchain.AnchorService, filepath.Join(f.DataDir, "audit"), `{"seq":1,"hash":"sha256:00","file":"x.jsonl","offset":0}`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "replace-stale-anchor naming another account", want: "but this run's new anchor account is", setup: func(t *testing.T, f *legacyimporttest.Fixture, o *legacyimport.Options) {
+			if err := secrets.KeyringSet(auditchain.AnchorService, filepath.Join(f.DataDir, "audit"), `{"seq":1,"hash":"sha256:00","file":"x.jsonl","offset":0}`); err != nil {
+				t.Fatal(err)
+			}
+			o.ReplaceStaleAnchor = f.Account
+		}},
+		{name: "replace-stale-anchor with a non-empty data directory", keepsTarget: true, want: "is not empty", setup: func(t *testing.T, f *legacyimporttest.Fixture, o *legacyimport.Options) {
+			if err := os.MkdirAll(f.DataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(f.DataDir, "identity-signing.key"), "x")
+			o.ReplaceStaleAnchor = filepath.Join(f.DataDir, "audit")
+		}},
 		{name: "standby.d in the snapshot", want: "standby.d", setup: func(t *testing.T, f *legacyimporttest.Fixture, _ *legacyimport.Options) {
 			if err := os.Mkdir(filepath.Join(f.OldHome, "standby.d"), 0o700); err != nil {
 				t.Fatal(err)
@@ -231,5 +249,45 @@ func appendFile(t *testing.T, p, data string) {
 	}
 	if err = fh.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A second attempt after a rollback: the first attempt's data directory was moved aside, but its
+// anchor item is still under <data>/audit. --replace-stale-anchor naming exactly that account
+// replaces it (reported, with the stale head), and the run migrates; a failed run puts it back.
+func TestReplaceStaleAnchorOnASecondAttempt(t *testing.T) {
+	const stale = `{"seq":7,"hash":"sha256:0123","file":"2026-11.jsonl","offset":42}`
+	for _, fail := range []bool{false, true} {
+		f := legacyimporttest.Materialize(t, t.TempDir())
+		o := options(f)
+		account := filepath.Join(o.DataDir, "audit")
+		if err := secrets.KeyringSet(auditchain.AnchorService, account, stale); err != nil {
+			t.Fatal(err)
+		}
+		o.ReplaceStaleAnchor = account
+		if fail {
+			o.TestHookAfterBuild = func() { appendFile(t, filepath.Join(f.OldHome, "cerberus.log"), "written during the run\n") }
+		}
+		rep, err := legacyimport.Run(context.Background(), o)
+		got, _ := secrets.KeyringGet(auditchain.AnchorService, account)
+		if fail {
+			if err == nil || rep.Result != legacyimport.ResultFailed || got != stale {
+				t.Fatalf("a failed run: %v (%s); the anchor is %q, want the stale one back", err, rep.Result, got)
+			}
+			continue
+		}
+		if err != nil || rep.Result != legacyimport.ResultMigrated {
+			t.Fatalf("run: %v (%s); refusals %v", err, rep.Result, rep.Refusals)
+		}
+		if a := rep.Audit; a == nil || a.ReplacedStaleAnchor == nil || a.ReplacedStaleAnchor.Seq != 7 || a.ReplacedStaleAnchor.Account != account || !a.NewAnchorWritten || a.NewAnchorVerify != "ok" {
+			t.Fatalf("audit report: %+v", rep.Audit)
+		}
+		old, _ := secrets.KeyringGet(auditchain.AnchorService, f.Account)
+		if got == stale || got != old {
+			t.Fatalf("the new anchor is %q, want the snapshot's head %q", got, old)
+		}
+		if !anyContains(rep.Warnings, "--replace-stale-anchor") {
+			t.Fatalf("warnings %v do not name the replacement", rep.Warnings)
+		}
 	}
 }

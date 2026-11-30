@@ -12,15 +12,20 @@ import (
 // The old verbs whose backend no served lane carries yet (slice 7c's plan): each exists with
 // old's use line, short help and flags, so a script that runs it parses as it did, and answers
 // "pending (slice N)" with exit 1, having done nothing. The flags mirror main's
-// (`cerberus <path> --help` on main); the parity test checks every one of them.
+// (`cerberus <path> --help` on main); the parity test checks every one of them, and fails for a
+// pending verb that is not in its allowlist (pendingAllowed in cli_parity_test.go).
+//
+// Slice 8b served the host writes, actions and capacity, components, pipelines and portfolio
+// health, and its CLI verbs are real clients now (cli_host_write.go, cli_pipeline.go,
+// cli_portfolio.go); schedule answers that the scheduler is off (cli_schedule.go), and
+// connectors describe reads GET /api/connectors/live. No verb is pending now: the lists below
+// are empty, and the mechanism stays for an old verb whose backend is not served.
 
-// slice8b owns every backend these verbs wait for: host writes, components, pipelines, and the
-// rest not served yet. Slice 7d (CW-20261115-0089) served the ones no slice owned (policy,
-// posture, audit prune and reanchor, whoami, data query), so none waits on it.
-const slice8b = "slice 8b"
+// pendingAnnotation marks a pending command, for the parity test.
+const pendingAnnotation = "cerberus.pending"
 
 // pendingSlice is the slice path waits for.
-func pendingSlice(string) string { return slice8b }
+func pendingSlice(string) string { return "no slice owns it yet" }
 
 // flagSpec is one old flag: name, shorthand, type (bool, string, int, float, duration,
 // stringArray), default as old printed it, and usage.
@@ -35,14 +40,7 @@ type pendingSpec struct {
 }
 
 // pendingWhy is why a path is pending, by the longest prefix that names it.
-var pendingWhy = map[string]string{
-	"component":           "the component inventory has no route on the serving Cerberus yet",
-	"connectors describe": "the definitions are served (GET /api/connectors), but the live field needs the serving Cerberus's live-connector read, which no route serves yet; `cerberus connectors exec <id> <op>` runs the connector's operations",
-	"host":                "this host verb has no route yet; host list, get, probe, status, samples, monitor and events are served",
-	"pipeline":            "no pipeline route is served yet",
-	"portfolio":           "the portfolio health projection has no route yet",
-	"schedule":            "the scheduling core is off and no schedule route is served",
-}
+var pendingWhy = map[string]string{}
 
 // pendingError is a pending verb's answer.
 func pendingError(path string) error {
@@ -86,6 +84,7 @@ func addPendingCommands(root *cobra.Command, specs []pendingSpec) error {
 			cmd.Long = s.short + "\n\nPending (" + pendingSlice(path) + "): " + pendingWhy[whyKey(path)] + "."
 			cmd.Args = cobra.ArbitraryArgs
 			cmd.RunE = func(*cobra.Command, []string) error { return pendingError(path) }
+			cmd.Annotations = map[string]string{pendingAnnotation: pendingSlice(path)}
 		}
 		for _, f := range s.flags {
 			if err := addFlagSpec(flags, f); err != nil {
@@ -130,232 +129,4 @@ func addFlagSpec(fs *pflag.FlagSet, f flagSpec) error {
 	return nil
 }
 
-var pendingSpecs = []pendingSpec{
-	{path: "component", use: "component", short: "Spare and installed parts recorded in hosts.yaml (read-only)", group: true, flags: []flagSpec{
-		{"json", "", "bool", "", "print JSON"},
-		{"output", "o", "string", "text", "output format: text|json"},
-	}},
-	{path: "component list", use: "list", short: "List components (RAM, disks, CPUs, other), installed and spare", group: false, flags: []flagSpec{
-		{"host", "", "string", "", "only components located on this host"},
-		{"kind", "", "string", "", "ram|disk|cpu|other"},
-		{"spare", "", "bool", "", "only spare components"},
-	}},
-	{path: "component get", use: "get <id>", short: "Show one component", group: false, flags: []flagSpec{}},
-	{path: "component history", use: "history <id>", short: "Show the change history of a part, newest first", group: false, flags: []flagSpec{
-		{"limit", "", "int", "100", "most entries"},
-	}},
-	{path: "component create", use: "create --id ID --kind ram|disk|cpu|other (--spare | --host H --slot S) [--size 16GiB ...]", short: "Add a spare or installed part", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this change to hosts.yaml (required)"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
-		{"host", "", "string", "", "host the part is installed in"},
-		{"id", "", "string", "", "component id"},
-		{"kind", "", "string", "", "ram|disk|cpu|other"},
-		{"notes", "", "string", "", "notes"},
-		{"patch", "", "string", "", "JSON object of further fields"},
-		{"patch-file", "", "string", "", "file with a JSON object of further fields (- for stdin)"},
-		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
-		{"serial", "", "string", "", "serial number"},
-		{"size", "", "string", "", "size, such as 16GiB or 2TB"},
-		{"slot", "", "string", "", "slot on that host"},
-		{"spare", "", "bool", "", "the part is a spare"},
-		{"speed", "", "string", "", "speed, such as 3200"},
-		{"type", "", "string", "", "type, such as DDR4 or hdd"},
-	}},
-	{path: "component update", use: "update <id> [--size 16GiB] [--type ...] [--serial ...] [--notes ...] [--patch JSON]", short: "Change a part's fields (not its location: use move)", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this change to hosts.yaml (required)"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
-		{"kind", "", "string", "", "ram|disk|cpu|other"},
-		{"notes", "", "string", "", "notes"},
-		{"patch", "", "string", "", "JSON object of further fields"},
-		{"patch-file", "", "string", "", "file with a JSON object of further fields (- for stdin)"},
-		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
-		{"serial", "", "string", "", "serial number"},
-		{"size", "", "string", "", "size, such as 16GiB or 2TB"},
-		{"speed", "", "string", "", "speed, such as 3200"},
-		{"type", "", "string", "", "type, such as DDR4 or hdd"},
-	}},
-	{path: "component move", use: "move <id> (--spare | --host H --slot S)", short: "Move a part to a slot on a host, or to the spares", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this change to hosts.yaml (required)"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
-		{"host", "", "string", "", "host the part is installed in"},
-		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
-		{"slot", "", "string", "", "slot on that host"},
-		{"spare", "", "bool", "", "the part is a spare"},
-	}},
-	{path: "component remove", use: "remove <id>", short: "Delete a part and free the slot it held", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this change to hosts.yaml (required)"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
-		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
-	}},
-	{path: "connectors describe", use: "describe <connector-id>", short: "Show detailed connector discovery metadata", group: false, flags: []flagSpec{}},
-	{path: "host capacity", use: "capacity", short: "List the hosts that satisfy constraints, from recorded facts", group: false, flags: []flagSpec{
-		{"disk-type", "", "stringArray", "", "a recorded disk of this type: ssd|hdd|nvme|emmc|usb|other (repeatable)"},
-		{"explain", "", "bool", "", "also list excluded hosts with the reason for each"},
-		{"free-memory-slots", "", "int", "", "at least this many empty memory slots"},
-		{"free-slot", "", "stringArray", "", "free storage slots by kind, kind=N, such as nvme_m2=1 (repeatable)"},
-		{"include-offline", "", "bool", "", "judge offline hosts on their last measurement"},
-		{"label", "", "stringArray", "", "label that must match, key=value (repeatable)"},
-		{"max-age", "", "duration", "", "oldest probe to judge on (default 5m)"},
-		{"min-cpu", "", "int", "", "minimum probed logical cores"},
-		{"min-disk", "", "string", "", "minimum free disk on the data mount, such as 50GB"},
-		{"min-disk-size", "", "string", "", "a recorded disk at least this large, such as 500GB"},
-		{"min-memory", "", "string", "", "minimum available memory, such as 4GiB"},
-		{"min-memory-total", "", "string", "", "installed memory at least this, such as 16GiB"},
-		{"min-memory-upgrade", "", "string", "", "room to add at least this much memory (ceiling minus installed)"},
-		{"provider", "", "string", "", "provider"},
-		{"recent-max-load", "", "float", "", "load per core must stay at or below this over the window"},
-		{"recent-min-disk", "", "string", "", "free disk must stay at or above this over the window"},
-		{"recent-min-memory", "", "string", "", "memory available must stay at or above this over the window"},
-		{"recent-window", "", "duration", "", "judge headroom on the worst sample in this window (default 15m when a recent limit is given)"},
-		{"role", "", "string", "", "declared role"},
-		{"status", "", "stringArray", "", "monitor status must be one of: online|degraded|offline|unknown (repeatable)"},
-		{"tool", "", "stringArray", "", "probed tool that must be installed: docker|tmux|tailscale|caddy (repeatable)"},
-	}},
-	{path: "host history", use: "history <name>", short: "Show the change history of a host, newest first", group: false, flags: []flagSpec{
-		{"limit", "", "int", "100", "most entries"},
-	}},
-	{path: "host set", use: "set <name>", short: "Change a host in hosts.yaml (validated, backed up, recorded in the history)", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this change to hosts.yaml (required)"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
-		{"create", "", "bool", "", "create the host when it does not exist"},
-		{"label", "", "stringArray", "", "set a label, key=value (repeatable)"},
-		{"owner", "", "string", "", "set the owner"},
-		{"patch", "", "string", "", "JSON merge patch of the host record"},
-		{"patch-file", "", "string", "", "file with the JSON merge patch (- for stdin)"},
-		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
-		{"role", "", "string", "", "set the role"},
-		{"unlabel", "", "stringArray", "", "remove a label by key (repeatable)"},
-	}},
-	{path: "host remove", use: "remove <name>", short: "Remove a host from hosts.yaml (refused while components are located on it)", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this change to hosts.yaml (required)"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
-		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
-	}},
-	{path: "host inventory", use: "inventory <name>", short: "Collect a host's hardware over ssh and record it (keeps notes, storage_slots, vendor ceilings, components)", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this change to hosts.yaml (required)"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to this change"},
-		{"dry-run", "", "bool", "", "collect and show the change; write nothing"},
-		{"revision", "", "string", "", "hosts.yaml revision this change is based on (default: the current one)"},
-	}},
-	{path: "host plan", use: "plan <host> <units|logs|start|stop|restart> [unit]", short: "Plan or execute a scoped Outpost unit operation through Cerberus policy", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge the requested operation"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to the plan"},
-		{"lines", "", "int", "", "log line limit (logs only; zero uses 100)"},
-	}},
-	{path: "host act", use: "act <host> <units|logs|start|stop|restart> [unit]", short: "Plan or execute a scoped Outpost unit operation through Cerberus policy", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge the requested operation"},
-		{"approval-id", "", "string", "", "out-of-band approval bound to the plan"},
-		{"lines", "", "int", "", "log line limit (logs only; zero uses 100)"},
-	}},
-	{path: "pipeline", use: "pipeline", short: "Pipeline management", group: true, flags: []flagSpec{}},
-	{path: "pipeline list", use: "list", short: "List available pipelines", group: false, flags: []flagSpec{}},
-	{path: "pipeline show", use: "show <pipeline-id>", short: "Show pipeline details", group: false, flags: []flagSpec{}},
-	{path: "pipeline plan", use: "plan <pipeline-id>", short: "Show the plan an approval of a pipeline run would bind to", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "plan the run as it would be sent with --ack"},
-	}},
-	{path: "pipeline run", use: "run <pipeline-id>", short: "Run a pipeline", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge the run; a pipeline stage can run shell commands, so every run requires it"},
-		{"approval", "", "string", "", "run under this approved approval id"},
-		{"break-glass", "", "bool", "", "get past an approve decision yourself, loudly: needs a terminal, --reason and the target typed; never gets past a deny"},
-		{"reason", "", "string", "", "why you are breaking glass (required with --break-glass; it goes on the record)"},
-	}},
-	{path: "portfolio", use: "portfolio", short: "Combined portfolio health and cross-fleet observation", group: true, flags: []flagSpec{}},
-	{path: "portfolio health", use: "health", short: "Combined portfolio health projection across hosts, projects, and deployments", group: false, flags: []flagSpec{
-		{"host", "", "string", "", "filter to one host name"},
-		{"include-unsupervised", "", "bool", "true", "include unsupervised connector handles"},
-		{"json", "", "bool", "", "output JSON"},
-		{"kind", "", "string", "", "filter by deployment kind (local_service, remote_service, shared_infra, connector_handle)"},
-		{"mode", "", "string", "cached", "observation mode: cached or live_bounded"},
-		{"output", "o", "string", "text", "output format: text|json"},
-		{"project", "", "string", "", "filter to one project ID"},
-		{"rollup-status", "", "string", "", "filter by rollup status"},
-	}},
-	{path: "schedule", use: "schedule", short: "Manage durable schedules (engine remains inactive)", group: true, flags: []flagSpec{
-		{"json", "", "bool", "", "print the shared JSON response (errors also use JSON)"},
-	}},
-	{path: "schedule admin-view", use: "admin-view", short: "Scheduled job admin-view", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"id", "", "string", "", "job ID selector"},
-		{"state", "", "string", "", "enabled, paused or completed filter"},
-	}},
-	{path: "schedule create", use: "create", short: "Scheduled job create", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"file", "", "string", "-", "JSON job file, or - for stdin"},
-		{"id", "", "string", "", "job ID selector"},
-		{"idempotency-key", "", "string", "", "required durable create idempotency key"},
-	}},
-	{path: "schedule delete", use: "delete", short: "Scheduled job delete", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"id", "", "string", "", "job ID selector"},
-		{"revision", "", "string", "", "required revision from get; stale edits refuse"},
-	}},
-	{path: "schedule dry-run", use: "dry-run", short: "Scheduled job dry-run", group: false, flags: []flagSpec{
-		{"after", "", "string", "now", "RFC3339 dry-run starting instant"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"file", "", "string", "-", "JSON job file, or - for stdin"},
-		{"id", "", "string", "", "job ID selector"},
-		{"limit", "", "int", "5", "next fire count, 1..100"},
-	}},
-	{path: "schedule get", use: "get", short: "Scheduled job get", group: false, flags: []flagSpec{
-		{"app", "", "string", "", "application namespace selector"},
-		{"id", "", "string", "", "job ID selector"},
-	}},
-	{path: "schedule history", use: "history", short: "Scheduled job history", group: false, flags: []flagSpec{
-		{"app", "", "string", "", "application namespace selector"},
-		{"id", "", "string", "", "job ID selector"},
-		{"limit", "", "int", "100", "history limit, 1..1000"},
-	}},
-	{path: "schedule list", use: "list", short: "Scheduled job list", group: false, flags: []flagSpec{
-		{"app", "", "string", "", "application namespace selector"},
-		{"id", "", "string", "", "job ID selector"},
-		{"state", "", "string", "", "enabled, paused or completed filter"},
-	}},
-	{path: "schedule logs", use: "logs", short: "Scheduled job logs", group: false, flags: []flagSpec{
-		{"app", "", "string", "", "application namespace selector"},
-		{"fire-id", "", "string", "", "run ID; logs currently report unavailable"},
-		{"id", "", "string", "", "job ID selector"},
-	}},
-	{path: "schedule pause", use: "pause", short: "Scheduled job pause", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"id", "", "string", "", "job ID selector"},
-		{"revision", "", "string", "", "required revision from get; stale edits refuse"},
-	}},
-	{path: "schedule register", use: "register", short: "Scheduled job register", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"file", "", "string", "-", "JSON job file, or - for stdin"},
-		{"id", "", "string", "", "job ID selector"},
-		{"idempotency-key", "", "string", "", "required durable create idempotency key"},
-	}},
-	{path: "schedule resume", use: "resume", short: "Scheduled job resume", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"id", "", "string", "", "job ID selector"},
-		{"revision", "", "string", "", "required revision from get; stale edits refuse"},
-	}},
-	{path: "schedule run-now", use: "run-now", short: "Scheduled job run-now", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"id", "", "string", "", "job ID selector"},
-		{"request-id", "", "string", "", "required durable manual-run request ID"},
-	}},
-	{path: "schedule update", use: "update", short: "Scheduled job update", group: false, flags: []flagSpec{
-		{"ack", "", "bool", "", "acknowledge this mutation; never execution authority"},
-		{"app", "", "string", "", "application namespace selector"},
-		{"approval-id", "", "string", "", "existing shared policy approval ID"},
-		{"file", "", "string", "-", "JSON job file, or - for stdin"},
-		{"id", "", "string", "", "job ID selector"},
-		{"revision", "", "string", "", "required revision from get; stale edits refuse"},
-	}},
-}
+var pendingSpecs = []pendingSpec{}

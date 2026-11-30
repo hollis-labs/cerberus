@@ -16,11 +16,12 @@ import (
 )
 
 // mainCatalog is the old build's tool catalog: every tool AllTools(nil) served on main
-// (internal/mcp at f3f8181), as names, descriptions, input schemas (after withApprovalArg) and
+// (internal/mcp at 18028ba), as names, descriptions, input schemas (after withApprovalArg) and
 // hints, dumped from main's own definitions. It is the parity contract: the tools are built from
-// it, not re-typed. Regenerate on a checkout of main: a test in its internal/mcp that marshals, for
-// each tool of AllTools(nil), name, title, description, InputSchema, OutputSchema and the four hints
-// with the JSON names of Def, indented two spaces.
+// it, not re-typed. Regenerate it on a checkout of main with testdata/catalog_gen_on_main.go.txt
+// (its header has the command): it marshals, for each tool of AllTools(nil), name, title,
+// description, InputSchema, OutputSchema and the four hints with the JSON names of Def, indented
+// two spaces.
 //
 //go:embed main-catalog.json
 var mainCatalog []byte

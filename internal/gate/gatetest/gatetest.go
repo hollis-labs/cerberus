@@ -28,6 +28,9 @@ type Options struct {
 	Policy policy.PDP
 	// Enforcement replaces the applied snapshot's enforcement.
 	Enforcement gate.Enforcement
+	// WrapSink, when set, wraps the sink the gate writes to (the serving process wraps it with
+	// the Ops deploy sink); Sink still holds every record.
+	WrapSink func(audit.Sink) audit.Sink
 }
 
 // New builds a gate over directories under t.TempDir().
@@ -43,7 +46,11 @@ func New(t *testing.T, o Options) *World {
 	if enforcement == nil {
 		enforcement = gate.SnapshotEnforcement{}
 	}
-	w.Gate = gate.New(gate.Options{Sink: w.Sink, Policy: o.Policy, Enforcement: enforcement, Broker: w.Broker,
+	var sink audit.Sink = w.Sink
+	if o.WrapSink != nil {
+		sink = o.WrapSink(sink)
+	}
+	w.Gate = gate.New(gate.Options{Sink: sink, Policy: o.Policy, Enforcement: enforcement, Broker: w.Broker,
 		Brakes: &gate.Brakes{Store: w.Brakes, AuditDir: filepath.Join(dir, "audit"), Sink: w.Sink}})
 	return w
 }

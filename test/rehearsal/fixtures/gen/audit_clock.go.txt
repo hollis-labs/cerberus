@@ -1,0 +1,10 @@
+package audit
+
+import "time"
+
+// OpenFileSinkClock is the rehearsal generator's door to openFileSink with a clock of its own.
+// The harness copies this file into a scratch checkout of main that only builds the generator;
+// the old binary under test is built from a pristine checkout.
+func OpenFileSinkClock(dir string, now func() time.Time) (*FileSink, error) {
+	return openFileSink(dir, now)
+}

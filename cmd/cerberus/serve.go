@@ -29,6 +29,8 @@ import (
 	"github.com/hollis-labs/cerberus/internal/datadir"
 	"github.com/hollis-labs/cerberus/internal/gate"
 	cmcp "github.com/hollis-labs/cerberus/internal/mcp"
+	"github.com/hollis-labs/cerberus/internal/opsref"
+	"github.com/hollis-labs/cerberus/internal/opssink"
 	"github.com/hollis-labs/cerberus/internal/pipeline"
 	"github.com/hollis-labs/cerberus/internal/policy"
 	"github.com/hollis-labs/cerberus/internal/redact"
@@ -85,9 +87,12 @@ func newAPI(app *module.App, home string, lane *supervise.Service, g *gate.Gate,
 		return resolved.Config, d, nil
 	}}
 	var pipelines api.Pipelines
+	var deploys api.DeployRecorder
 	if lane != nil {
 		po.DependencyWarnings = lane.DependencyWarnings
+		po.OperatorStopped = lane.OperatorStopped
 		pipelines = lane
+		deploys = lane
 	}
 	if adm != nil {
 		po.Connectors = func(ctx context.Context) (defs, live []contract.Definition) {
@@ -115,6 +120,7 @@ func newAPI(app *module.App, home string, lane *supervise.Service, g *gate.Gate,
 		HostReads:   parts.reads(),
 		HostWriter:  parts.writer,
 		HostActions: parts.actions,
+		Fleet:       parts.fleet,
 		Projects: func() ([]config.ProjectDef, error) {
 			resolved, err := reg.Resolve()
 			if err != nil {
@@ -124,6 +130,7 @@ func newAPI(app *module.App, home string, lane *supervise.Service, g *gate.Gate,
 		},
 		Home:    home,
 		Mutator: lane,
+		Deploys: deploys,
 		Gate:    g,
 		Admin:   adm,
 		Data:    data,
@@ -180,6 +187,11 @@ func (c *cerberus) serve(ctx context.Context) error {
 	if err := requireLoopback(app); err != nil {
 		return err
 	}
+	hosts, err := requireHostCheck(app)
+	if err != nil {
+		return err
+	}
+	slog.Info("cerberus host check", "allowed_hosts", hosts, "loopback", true)
 	if database.From(app) == nil {
 		return errors.New("the database module must be started")
 	}
@@ -204,6 +216,9 @@ func (c *cerberus) serve(ctx context.Context) error {
 	lane.StartMonitor(context.WithoutCancel(ctx), supervise.DefaultMonitorConfig())
 	defer lane.Shutdown()
 	defer sup.startSweeper(context.WithoutCancel(ctx))()
+	// The Ops deploy posts in flight are drained at step 3, after the background loops (a
+	// scheduled pipeline's deploy posts too) and before the sweeper.
+	defer sup.drainOps()
 	if adm != nil {
 		// Once the lane runs, the plugins the state file marks loaded are restored, each recorded
 		// as automation via daemon_start. They outlive the signal, like the monitor.
@@ -236,6 +251,13 @@ func (c *cerberus) serve(ctx context.Context) error {
 	if err = cmcp.Register(app, cmcp.MuxBackend{Handler: a.Mux()}); err != nil {
 		return err
 	}
+	// The loaded plugins' exposed operations as generated tools (cerberus_<id>_<op>), kept in
+	// step with loads and unloads; observe mode runs no plugin, so serves none.
+	if adm != nil {
+		if _, err = cmcp.ServePluginTools(ctx, app, cmcp.MuxBackend{Handler: a.Mux()}, pluginToolLog); err != nil {
+			return err
+		}
+	}
 	handler, err := httphost.Handler(app, httphost.Options{Routes: a.Mux()})
 	if err != nil {
 		return err
@@ -244,10 +266,10 @@ func (c *cerberus) serve(ctx context.Context) error {
 	// the identity middleware (the session cookie becomes the bearer the guard verifies, and
 	// cookie writes need X-Requested-With and a same-origin Origin), then the host (guard,
 	// routes).
-	handler = api.KeyGuard(id.Middleware(handler))
+	handler = api.KeyGuard(id.Middleware(handler), api.StoreLiveKeys(database.From(app)))
 	// Stop order (plan section 4.4): HTTP stops accepting and drains first; then, deferred, the
 	// background loops (scheduler, then host monitor and janitor, snapshot recorder and event
-	// export, each flushed), the approvals sweeper, then the resource monitor, which stops no
+	// export, each flushed), the Ops deploy posts in flight, the approvals sweeper, then the resource monitor, which stops no
 	// workload, then the plugin processes; the modules stop after serve returns.
 	err = httphost.Serve(ctx, app, handler, httphost.ServeOptions{
 		Ready: func(addr net.Addr) {
@@ -317,6 +339,29 @@ func requireLoopback(app *module.App) error {
 type supervision struct {
 	lane *supervise.Service
 	gate *gate.Gate
+	// ops posts deploy outcomes to the Ops service: supervise mode with cerberus.ops.enabled
+	// only, else nil.
+	ops *opssink.Sink
+}
+
+// opsDrainTimeout bounds how long the stop waits for the Ops posts in flight, as main's process
+// waited before exiting (app.WaitOps).
+const opsDrainTimeout = 30 * time.Second
+
+// drainOps waits, for at most opsDrainTimeout, for the deploy-outcome posts in flight. A post
+// still running then is abandoned and logged; posting is best effort and never holds a stop.
+func (s supervision) drainOps() {
+	if s.ops == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opsDrainTimeout)
+	defer cancel()
+	s.ops.Wait(ctx)
+	if ctx.Err() != nil {
+		slog.Warn("ops_sink.drain_timeout", "waited", opsDrainTimeout.String())
+		return
+	}
+	slog.Info("ops_sink.drained")
 }
 
 // startSweeper starts the approvals sweeper in supervise mode (never in observe mode, which
@@ -368,10 +413,22 @@ func startSupervision(app *module.App) (supervision, error) {
 		return supervision{}, err
 	}
 	service.SetStateRoot(dirs.Data)
-	opts := supervise.Options{Mode: cfg.Mode, Resources: resources, Home: home, StateDir: dirs.Data, SelfID: cfg.SelfResourceID,
-		InstallAfterBuild: cfg.Build.InstallAfterBuild}
+	opsMap := cfg.Ops.Map
+	opts := supervise.Options{Mode: cfg.Mode, Resources: resources, Home: home, StateDir: dirs.Data, SelfID: cfg.SelfResourceID, AdoptRoot: cfg.AdoptRoot,
+		InstallAfterBuild: cfg.Build.InstallAfterBuild, OpsMapping: func() opsref.Mapping { return opsMap }}
+	// The PATH written into rendered units comes from cerberus.unit_path when set, not from this
+	// process's own PATH (runbook O8): the units stay the old build's, byte for byte.
+	opts.Systemd.Env.Path = cfg.UnitPath
+	// The Ops deploy sink (docs/ops-deploy-sink.md): off unless cerberus.ops.enabled, and only in
+	// supervise mode, where deploys run and the gate writes their records. It does not depend on
+	// event export.
+	var ops *opssink.Sink
 	if cfg.Mode == settings.ModeSupervise {
-		if err = superviseOptions(app, &opts, reg, dirs.Data, home); err != nil {
+		if cfg.Ops.Enabled {
+			ops = opssink.New(cfg.Ops, slog.Default())
+			slog.Info("ops_sink.enabled", "tool", cfg.Ops.WithDefaults().Tool)
+		}
+		if err = superviseOptions(app, &opts, reg, dirs.Data, home, ops); err != nil {
 			return supervision{}, err
 		}
 	}
@@ -406,7 +463,7 @@ func startSupervision(app *module.App) (supervision, error) {
 		}
 	}
 	slog.Info("cerberus supervision", "mode", lane.Mode(), "resources", len(list), "registry", reg.IndexPath(), "self", cfg.SelfResourceID, "unit", check.Unit)
-	return supervision{lane: lane, gate: opts.Gate}, nil
+	return supervision{lane: lane, gate: opts.Gate, ops: ops}, nil
 }
 
 // superviseOptions adds what supervise mode needs: the registry's config, the class A store,
@@ -415,8 +472,9 @@ func startSupervision(app *module.App) (supervision, error) {
 // continued and anchored in the keychain, which shares the digest key with the applied digests;
 // the reloading policy from the config dir with the applied snapshot's enforcement; the
 // approvals broker in <data>/approvals with the owner-session verifier; the brakes in
-// <data>/brakes; and the rate limits.
-func superviseOptions(app *module.App, opts *supervise.Options, reg *registry.Registry, data, home string) error {
+// <data>/brakes; and the rate limits. ops, when set, observes what the gate writes: each deploy
+// outcome is posted to Ops (opssink.Wrap); the brakes, approvals and policy records are not.
+func superviseOptions(app *module.App, opts *supervise.Options, reg *registry.Registry, data, home string, ops *opssink.Sink) error {
 	opts.Config = func() (*config.ConfigV2, error) {
 		resolved, err := reg.Resolve()
 		if err != nil {
@@ -453,7 +511,7 @@ func superviseOptions(app *module.App, opts *supervise.Options, reg *registry.Re
 	// The default verifier seals and checks owner-session decisions with the audit chain's digest key.
 	broker.SetVerifier(gate.OwnerSessionVerifier{Key: sink})
 	opts.Gate = gate.New(gate.Options{
-		Sink:        sink,
+		Sink:        opssink.Wrap(sink, ops),
 		Policy:      pdp,
 		Enforcement: gate.SnapshotEnforcement{},
 		Broker:      broker,

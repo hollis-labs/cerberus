@@ -26,6 +26,11 @@ func Register(app *module.App, b Backend) error {
 	}
 	srv.SDKServer().AddReceivingMiddleware(captureClient)
 	table := auth.ScopeTable(app)
+	if table != nil {
+		// The generated plugin tools come and go while serving, after the table is built; each
+		// authorizes under this one entry (plugin_tools.go).
+		table.Tool(PluginToolScope, scopeAdmin)
+	}
 	for _, d := range defs {
 		name, scope := d.Name, scopeOf(d)
 		if table != nil {
@@ -71,7 +76,13 @@ func listBy(keep func(string) bool) []PendingTool {
 		if _, served := handlers[d.Name]; served {
 			continue
 		}
-		if o := ownerOf(d.Name); keep(o) {
+		o := ownerOf(d.Name)
+		if o == OwnerHere {
+			// In the catalog with no handler and no owner: not served, so it is pending (the
+			// parity test then fails until it gets a handler or an owner).
+			o = OwnerUnassigned
+		}
+		if keep(o) {
 			out = append(out, PendingTool{Name: d.Name, Owner: o})
 		}
 	}

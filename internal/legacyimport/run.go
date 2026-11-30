@@ -69,7 +69,15 @@ type Options struct {
 	// Manifest, when set, is the D3 manifest the snapshot and backup must match; it is copied to
 	// <data>/migration/d3-manifest.json.
 	Manifest string
-	Now      func() time.Time
+	// ReplaceStaleAnchor names the new anchor account (<data>/audit) whose existing keychain item
+	// the run may replace. A different item already under that account is refused by default; a
+	// second attempt after a rollback (the previous data directory moved aside, runbook R-D) finds
+	// the first attempt's item there, anchoring a chain no longer at <data>. The run replaces it
+	// only when this names exactly that account and the data directory is absent or empty (the
+	// preflight refuses any other), records the stale head in the report, and puts it back if the
+	// commit is undone.
+	ReplaceStaleAnchor string
+	Now                func() time.Time
 	// TestHookAfterBuild, when set, runs after the build is verified and before the commit (a
 	// test changes the source there to prove the final check undoes the commit).
 	TestHookAfterBuild func()
@@ -87,6 +95,9 @@ type migration struct {
 	oldAnchorRaw  string
 	oldHead       audit.Head
 	newAnchorSame bool
+	// staleAnchorRaw is the item ReplaceStaleAnchor replaces, restored by the undo.
+	staleAnchorRaw string
+	staleAnchor    *StaleAnchor
 
 	applied   appliedFile
 	pause     []pauseMarker
@@ -214,6 +225,7 @@ func (m *migration) build(ctx context.Context) error {
 		return fmt.Errorf("audit copy: %s", diff)
 	}
 	ar := &AuditReport{Files: files, Head: []byte(m.oldAnchorRaw), NewAnchorAccount: filepath.Join(o.DataDir, "audit")}
+	ar.ReplacedStaleAnchor = m.staleAnchor
 	r.Audit = ar
 	srcKey, _ := fileSHA256(filepath.Join(auditSrc, ".digest_key"))
 	dstKey, _ := fileSHA256(filepath.Join(auditDst, ".digest_key"))
@@ -718,7 +730,11 @@ func (m *migration) undo() {
 		_ = os.Rename(filepath.Join(o.ConfigDir, "policy"), filepath.Join(m.cfgStage, "policy"))
 	}
 	if m.wroteAnchor {
-		_ = secrets.KeyringDelete(auditchain.AnchorService, filepath.Join(o.DataDir, "audit"))
+		if m.staleAnchorRaw != "" {
+			_ = secrets.KeyringSet(auditchain.AnchorService, filepath.Join(o.DataDir, "audit"), m.staleAnchorRaw)
+		} else {
+			_ = secrets.KeyringDelete(auditchain.AnchorService, filepath.Join(o.DataDir, "audit"))
+		}
 	}
 	m.discard()
 }

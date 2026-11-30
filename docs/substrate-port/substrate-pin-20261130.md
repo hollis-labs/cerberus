@@ -40,7 +40,9 @@ pins gate runs it): `go get`, `pins sync --app .`, `go mod tidy`, `pins check --
   revoked (was 404). Cookie-authenticated WebSocket upgrades need this app's `Origin`. `trusted_proxy` believes
   `X-Forwarded-Proto` only from a loopback peer.
 - **httphost**: a wrong method on a known path answers 405 with `Allow`. Optional hardening (`Harden`,
-  `httphost.allowed_hosts`, `check_host`) is off unless configured.
+  `httphost.allowed_hosts`, `check_host`) is off unless configured. Cerberus turns on the Host check (below).
+  - Also met by the cutover: identity's `POST /api/setup` decodes its body before the offline check, so a POST with
+    no JSON body is 400 `invalid_request`; `{}` is 403 `setup_offline` (the runbook's V1 sends `{}`).
 - **config**: an override map with a non-string key is refused at start.
 - **boot, module, apierr, auth, database, health, logging, cli**: no change the port meets.
 
@@ -49,6 +51,12 @@ pins gate runs it): `go get`, `pins sync --app .`, `go mod tidy`, `pins check --
 - **Posture instructions** (CW-20261115-0043): `cerberus serve` and `cerberus mcp` pass main's instructions text
   (`internal/mcp.Instructions`, from main) through `mcp.UseServerOptions` before boot. The posture is read once at
   start from the policy files, vouched for by the audit chain under the data directory, as main read it.
+- **The Host check is on** (rehearsal fixes, 2026-11-30; plan 4.1 and 9.2): `cerberus serve` sets
+  `httphost.check_host: true` and `httphost.allowed_hosts` (the operator's list plus the host of each
+  `identity.allowed_origins` entry) before `httphost.Handler`, which then applies `Harden` from config alone: the Host
+  check (403 `host_not_allowed`; loopback always passes; a unix-socket request is never checked) with its
+  forwarding-header rule, and nothing else. `check_host: false` is refused at start. Tested end to end in
+  `TestAuthEnforcedEndToEnd` and in `TestRequireHostCheck`.
 - **`/mcp` stays loopback only.** The console is served under its public name by the proxy (plan section 1); MCP
   over HTTP from that name is not a stated requirement, so `mcp.allowed_hosts` is not set. The MCP test now checks
   that a public `Host` and a cross-site `Origin` are refused.
@@ -76,8 +84,8 @@ Checked in the lab, with both binaries built from this branch (old pin and new) 
 
 ## Deferred (post-adoption improvements in `docs/conversion-notes.md`)
 
-- `httphost.Harden` and `httphost.allowed_hosts` (the cutover's "unknown `Host` refused" check needs the latter in
-  the override).
+- The rest of `httphost.Harden` (panic guard, body limit, access log, Origin check). Its Host check is adopted
+  (above).
 - Passkeys and a second-factor policy (`identity.passkeys`, `identity.require_second_factor`, TOTP).
 - `identity.Service.WatchKeys` into Cerberus's audit chain.
 - MCP over HTTP under the public name (`mcp.allowed_hosts`).

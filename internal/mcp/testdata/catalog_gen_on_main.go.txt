@@ -1,0 +1,47 @@
+// Generator for main-catalog.json, the old build's MCP tool catalog: main's AllTools(nil), in order, as
+// name, title, description, input schema (after withApprovalArg), output schema and the four
+// hints, with the JSON names of the port's mcp.Def, indented two spaces. Copy this file into
+// internal/mcp of a checkout of main as catalog_gen_test.go and run, under a scratch HOME,
+//
+//	CERBERUS_MCP_CATALOG_OUT=<port>/internal/mcp/main-catalog.json go test -run TestGenerateMCPCatalog ./internal/mcp
+//
+// Do not commit it to main.
+package mcp
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestGenerateMCPCatalog(t *testing.T) {
+	out := os.Getenv("CERBERUS_MCP_CATALOG_OUT")
+	if out == "" {
+		t.Skip("CERBERUS_MCP_CATALOG_OUT unset")
+	}
+	type def struct {
+		Name            string `json:"name"`
+		Title           string `json:"title,omitempty"`
+		Description     string `json:"description"`
+		InputSchema     any    `json:"input_schema"`
+		OutputSchema    any    `json:"output_schema,omitempty"`
+		ReadOnlyHint    bool   `json:"read_only_hint"`
+		DestructiveHint bool   `json:"destructive_hint"`
+		IdempotentHint  bool   `json:"idempotent_hint"`
+		OpenWorldHint   bool   `json:"open_world_hint"`
+	}
+	var defs []def
+	for _, tl := range AllTools(nil) {
+		defs = append(defs, def{Name: tl.Name, Title: tl.Title, Description: tl.Description, InputSchema: tl.InputSchema,
+			OutputSchema: tl.OutputSchema, ReadOnlyHint: tl.ReadOnlyHint, DestructiveHint: tl.DestructiveHint,
+			IdempotentHint: tl.IdempotentHint, OpenWorldHint: tl.OpenWorldHint})
+	}
+	data, err := json.MarshalIndent(defs, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d tools", len(defs))
+}

@@ -466,3 +466,86 @@ func TestDeployInstallAfterBuildDefault(t *testing.T) {
 		})
 	}
 }
+
+// cerberus.unit_path (serve sets Systemd.Env.Path from it): the PATH written into a unit whose
+// resource sets none is the key's, not this process's. With the process PATH $NEW's directory
+// first and the key set to the old daemon's PATH, an apply over the old build's unit rewrites
+// nothing; unset, the process PATH reaches the unit and the apply rewrites and restarts it.
+func TestUnitPathKeyKeepsUnitsWhateverTheProcessPath(t *testing.T) {
+	dir := filepath.Join("..", "connector", "local", "testdata", "parity", "workspace")
+	for _, c := range []struct {
+		name    string
+		key     bool
+		rewrite bool
+	}{{"key set", true, false}, {"key unset", false, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var oldPath string
+			l := newLaneWith(t, "cerberus-substrate", func(o *supervise.Options) {
+				oldPath = o.Systemd.Env.Home + "/.local/bin:/usr/local/bin:/usr/bin:/bin"
+				o.Systemd.Env.Path = ""
+				if c.key {
+					o.Systemd.Env.Path = oldPath
+				}
+			})
+			t.Setenv("PATH", l.home+"/.local/libexec/cerberus-substrate:"+oldPath)
+			res, golden, unitName := parityCase(t, dir, l.home)
+			l.cfg.Resources = []config.ResourceDef{res}
+			unitFile := filepath.Join(l.home, ".config", "systemd", "user", unitName)
+			if err := os.MkdirAll(filepath.Dir(unitFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(unitFile, golden[bytes.IndexByte(golden, '\n')+1:], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			l.manager.units[unitName] = "active/running"
+			if out := l.do(t, "apply", res.ID); !out.Success {
+				t.Fatalf("apply: %+v", out)
+			}
+			after, _ := os.ReadFile(unitFile) //nolint:gosec // the test's own tree
+			rewritten := !bytes.Equal(after, golden[bytes.IndexByte(golden, '\n')+1:])
+			if rewritten != c.rewrite || (len(l.manager.mutating()) != 0) != c.rewrite {
+				t.Fatalf("rewritten %v, ran %v; want rewrite %v:\n%s", rewritten, l.manager.mutating(), c.rewrite, after)
+			}
+		})
+	}
+}
+
+// operator_stopped (old's pause mark) comes from where the pause lives: in supervise mode the class
+// A store's pause state, never old's marker files; in observe mode old's marks in the adopted
+// root (the per-resource one or the global one), read without writing.
+func TestOperatorStoppedReadsThePauseWhereItLives(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "adopted")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "paused.marked"), []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := newLaneWith(t, "cerberus-substrate", func(o *supervise.Options) { o.AdoptRoot = root })
+	if err := storage.SetPaused(ctx, l.st, "stored", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !l.svc.OperatorStopped(ctx, "stored") || l.svc.OperatorStopped(ctx, "marked") {
+		t.Fatal("supervise mode: the pause is the store's, not old's marks")
+	}
+
+	observe, err := supervise.New(supervise.Options{Mode: settings.ModeObserve, AdoptRoot: root,
+		Resources: func() ([]config.ResourceDef, error) { return nil, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !observe.OperatorStopped(ctx, "marked") || observe.OperatorStopped(ctx, "stored") || observe.OperatorStopped(ctx, "other") {
+		t.Fatal("observe mode: the pause is old's marks in the adopted root")
+	}
+	if err := os.WriteFile(filepath.Join(root, "paused"), []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !observe.OperatorStopped(ctx, "other") {
+		t.Fatal("observe mode: the global mark pauses every resource")
+	}
+	entries, _ := os.ReadDir(root)
+	if len(entries) != 2 {
+		t.Fatalf("the read wrote into the adopted root: %v", entries)
+	}
+}

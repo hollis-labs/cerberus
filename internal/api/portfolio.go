@@ -302,6 +302,9 @@ type PortfolioOptions struct {
 	Connectors func(ctx context.Context) (defs, live []contract.Definition)
 	// Plugins lists the managed plugin connectors; nil is none.
 	Plugins func(ctx context.Context) []admin.PluginState
+	// OperatorStopped is the operator's pause mark on a resource (the supervision lane's);
+	// nil reads old's marks under ~/.cerberus.
+	OperatorStopped func(ctx context.Context, id string) bool
 }
 
 // ResolveDiagnostics is main's: what the registry resolve dropped or warned about.
@@ -348,6 +351,7 @@ type Portfolio struct {
 	depWarnings      func(ctx context.Context, cfg *config.ConfigV2, r *config.ResourceDef) []string
 	connectors       func(ctx context.Context) (defs, live []contract.Definition)
 	plugins          func(ctx context.Context) []admin.PluginState
+	operatorStopped  func(ctx context.Context, id string) bool
 
 	mu             sync.Mutex
 	readinessCache map[string]cachedReadiness
@@ -387,6 +391,7 @@ func NewPortfolio(o PortfolioOptions) *Portfolio {
 		depWarnings:      o.DependencyWarnings,
 		connectors:       o.Connectors,
 		plugins:          o.Plugins,
+		operatorStopped:  o.OperatorStopped,
 		readinessCache:   map[string]cachedReadiness{},
 		dockerCache:      map[string]cachedDockerState{},
 		unitCache:        map[string]cachedUnitMap{},
@@ -1181,7 +1186,11 @@ func (s *portfolioCall) populateLocalProcessDeployment(
 	dep.Mode = resourceMode(r)
 	dep.Supervisor = resourceSupervisor(r)
 	dep.RunFrom = resourceRunFrom(r)
-	dep.OperatorStopped = pausectl.IsServicePaused(r.ID)
+	if s.operatorStopped != nil {
+		dep.OperatorStopped = s.operatorStopped(ctx, r.ID)
+	} else {
+		dep.OperatorStopped = pausectl.IsServicePaused(r.ID)
+	}
 	dep.Provenance.Source = "local_supervisor"
 
 	spec, specErr := localconn.SpecFromResourceConfig(r.Config)

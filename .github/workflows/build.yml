@@ -18,3 +18,5 @@ jobs:
       ldflags_extra: "-X main.commit=${{ github.sha }}"
       node_version: "22"
       ui_cmd: "cd web && npm ci && npm run build"
+      # fleet-install reads deploy.yaml from inside the tarball (docs/substrate-port/cutover-runbook.md).
+      extra_files: deploy.yaml

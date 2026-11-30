@@ -19,8 +19,8 @@ import (
 // The host reads on the CLI: the old `host list|get|probe|status|samples|monitor|events`
 // (cmd/cerberus cmd_host.go and cmd_host_monitor.go on main), with the old flags and output,
 // over the hosts lane's GET /api/hosts… and POST /api/hosts/{name}/probe with the CLI's key.
-// The host writes, inventory, history, Outpost unit actions and capacity have no route yet
-// (pending, cli_pending.go).
+// The host writes, inventory, history, Outpost unit actions and capacity are in
+// cli_host_write.go.
 
 // hostCommand is `host` against the server client returns.
 func hostCommand(client func() (*apiClient, error)) *cobra.Command {
@@ -43,7 +43,14 @@ Subcommands:
   status    a host's health, or every host's
   samples   a host's retained measurements
   monitor   what the host monitor is doing
-  events    host status-change events`,
+  events    host status-change events
+  plan      preview an Outpost unit operation
+  act       execute an Outpost unit operation through policy
+  capacity  hosts that satisfy constraints, from recorded facts
+  set       change a host in hosts.yaml
+  remove    remove a host from hosts.yaml
+  inventory collect a host's hardware over ssh and record it
+  history   a host's change history`,
 	}
 	group.PersistentFlags().BoolVar(&jsonFlag, "json", false, "print JSON (same as -o json)")
 	group.PersistentFlags().StringVarP(&output, "output", "o", outputText, "output format: text|json")
@@ -270,6 +277,7 @@ error. Nothing on the host changes.`,
 	events.Flags().BoolVar(&follow, "follow", false, "keep polling for new events")
 
 	group.AddCommand(list, get, probe, status, samples, monitor, events)
+	group.AddCommand(hostWriteCommands(client, wantsJSON)...)
 	return group
 }
 

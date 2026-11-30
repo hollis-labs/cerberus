@@ -13,6 +13,7 @@ import (
 
 	"github.com/hollis-labs/cerberus/internal/api"
 	"github.com/hollis-labs/cerberus/internal/gate"
+	"github.com/hollis-labs/cerberus/internal/opsref"
 )
 
 // The resource mutation verbs on the CLI: the old `resource apply|deploy|reload|stop|sync|remove
@@ -49,7 +50,22 @@ type mutationBody struct {
 	ApprovalID                string `json:"approval_id,omitempty"`
 	Plan                      bool   `json:"plan,omitempty"`
 	InstallAfterBuildOverride *bool  `json:"install_after_build_override,omitempty"`
+	// The Ops identifiers this CLI resolved (flag, then environment); the server fills the empty
+	// ones from cerberus.ops.map. They annotate the records only (decodeMutation in internal/api).
+	OpsID        string `json:"ops_id,omitempty"`
+	WorkstreamID string `json:"workstream_id,omitempty"`
+	Task         string `json:"task,omitempty"`
 }
+
+// withRefs is b carrying refs.
+func (b mutationBody) withRefs(refs opsref.Refs) mutationBody {
+	b.OpsID, b.WorkstreamID, b.Task = refs.OpsID, refs.WorkstreamID, refs.Task
+	return b
+}
+
+// opsVerbs are the resource verbs that take --ops-id, --workstream and --task (main #129), with
+// ensure-fresh (cli_resource_read.go).
+var opsVerbs = map[string]bool{"deploy": true, "apply": true, "reload": true}
 
 // resourceMutationCommands are the verbs added under `resource`, against the server client
 // returns.
@@ -68,6 +84,9 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 		c.RunE = func(cmd *cobra.Command, args []string) error {
 			id := args[0]
 			body := mutationBody{Acknowledged: ack, ApprovalID: approvalID}
+			if opsVerbs[v.verb] {
+				body = body.withRefs(opsRefsFromCommand(cmd))
+			}
 			if v.verb == "deploy" {
 				override, err := installOverride(cmd)
 				if err != nil {
@@ -98,6 +117,9 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 		c.Flags().BoolVar(&ack, "ack", false, "acknowledge the operation; every resource mutation requires it")
 		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once the owner has approved it on the console")
 		c.Flags().StringVarP(&output, "output", "o", outputText, "output format: text|json")
+		if opsVerbs[v.verb] {
+			addOpsFlags(c)
+		}
 		if v.verb == "deploy" {
 			c.Flags().BoolVar(&install, "install-after-build", true, "force-run `make install` after `make build` (overrides resource + global config)")
 			c.Flags().BoolVar(&noInstall, "no-install-after-build", false, "skip `make install` after `make build` for this invocation only")
@@ -241,7 +263,11 @@ func opFailure(res api.OpResult, fallback string) error {
 // console and the command to run after; the command still fails (exit 1), as old's did, so a
 // script never takes a pending call for done. Named with --approval and still pending, it says
 // that approval is not approved yet.
-func pendingHint(err error, named string) error {
+func pendingHint(err error, named string) error { return pendingHintFlag(err, named, "--approval") }
+
+// pendingHintFlag is pendingHint for a verb whose approval flag is flag (the host and component
+// writes and host actions take main's --approval-id).
+func pendingHintFlag(err error, named, flag string) error {
 	var refused *apiError
 	if !errors.As(err, &refused) || refused.Code != string(gate.CodeApprovalPending) || refused.Approval == nil {
 		return err
@@ -249,5 +275,5 @@ func pendingHint(err error, named string) error {
 	if named != "" {
 		return fmt.Errorf("%w\napproval %s is not approved yet: the owner approves it on the console, signed in; then run this again", err, named)
 	}
-	return fmt.Errorf("%w\nApprove %s on the console, signed in as the owner, then run this again with --approval %s", err, refused.Approval.ID, refused.Approval.ID)
+	return fmt.Errorf("%w\nApprove %s on the console, signed in as the owner, then run this again with %s %s", err, refused.Approval.ID, flag, refused.Approval.ID)
 }
