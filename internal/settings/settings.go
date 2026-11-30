@@ -12,6 +12,7 @@
 //	  scheduler: {enabled: false, allow_existing: false}
 //	  event_export: {enabled: false, grace_seconds: 0, interval_seconds: 0, hub: false}
 //	  build: {install_after_build: true}  # the old config.yaml build block
+//	  fleet: {repo_roots: ["~/dev"], bin_dirs: ["~/.local/bin"]}  # the fleet inventory
 //
 // install_root is adopted in place from the old build: the live resource units point their
 // ExecStart and log paths into it, so moving it would rewrite and restart every unit
@@ -31,6 +32,12 @@
 // build.install_after_build is the global default of whether a deploy runs `make install` after a
 // successful build (the old config.yaml's build.install_after_build, default true). A resource's
 // own install_after_build and the CLI's --install-after-build override it.
+//
+// fleet configures the fleet inventory the serving process answers (main's environment
+// variables): repo_roots are the directories searched for local checkouts, to compute how far
+// each build is behind its default branch (CERBERUS_FLEET_REPO_ROOTS, default ~/dev); bin_dirs
+// are the local host's installed-binary directories when its hosts.yaml entry has no
+// fleet.bin_dirs label (CERBERUS_FLEET_BIN_DIRS, default ~/.local/bin). An empty list is none.
 //
 // connectors is the old connector-config.yaml as config keys, the same shape: each managed
 // plugin's declared fields, its MCP exposure and its limits (supervise mode, slice 7).
@@ -103,6 +110,8 @@ type Settings struct {
 	EventExport EventExport
 	// Build is the build block.
 	Build Build
+	// Fleet is the fleet block, its paths absolute.
+	Fleet Fleet
 	// Connectors is the managed plugins' settings, the old connector-config.yaml: never nil
 	// entries; SHA256 fingerprints the block as YAML, empty when unset.
 	Connectors pluginhost.ConnectorConfig
@@ -120,6 +129,20 @@ type Build struct {
 	// InstallAfterBuild is the global install-after-build default; nil when unset (true).
 	InstallAfterBuild *bool `yaml:"install_after_build"`
 }
+
+// Fleet is the fleet block: the fleet inventory's directories.
+type Fleet struct {
+	// RepoRoots are searched for local checkouts; default ~/dev.
+	RepoRoots []string `yaml:"repo_roots"`
+	// BinDirs are the local host's installed-binary directories; default ~/.local/bin.
+	BinDirs []string `yaml:"bin_dirs"`
+}
+
+// Default fleet directories (main's environment defaults).
+const (
+	DefaultFleetRepoRoot = "~/dev"
+	DefaultFleetBinDir   = "~/.local/bin"
+)
 
 // InstallAfterBuildDefault is the global install-after-build default: the key when set, else
 // the old build's default, true.
@@ -151,7 +174,7 @@ func Parse(raw any, home string) (Settings, error) {
 		block = m
 	}
 	known := map[string]bool{"install_root": true, "adopt_root": true, "mode": true, "self_resource_id": true, "cli_key_file": true, "mcp_key_file": true,
-		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true}
+		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true, "fleet": true}
 	var unknown []string
 	for k := range block {
 		if !known[k] {
@@ -209,10 +232,50 @@ func Parse(raw any, home string) (Settings, error) {
 	if err = strict(block["build"], "build", &s.Build); err != nil {
 		return s, err
 	}
+	if s.Fleet, err = fleet(block["fleet"], home); err != nil {
+		return s, err
+	}
 	if s.Connectors, err = connectors(block["connectors"]); err != nil {
 		return s, err
 	}
 	return s, nil
+}
+
+// fleet reads the fleet block: each list defaults when unset, and each entry is absolute or "~/".
+func fleet(v any, home string) (Fleet, error) {
+	var f Fleet
+	set := struct {
+		RepoRoots *[]string `yaml:"repo_roots"`
+		BinDirs   *[]string `yaml:"bin_dirs"`
+	}{}
+	if err := strict(v, "fleet", &set); err != nil {
+		return f, err
+	}
+	lists := []struct {
+		key  string
+		got  *[]string
+		def  string
+		dest *[]string
+	}{{"repo_roots", set.RepoRoots, DefaultFleetRepoRoot, &f.RepoRoots}, {"bin_dirs", set.BinDirs, DefaultFleetBinDir, &f.BinDirs}}
+	for _, l := range lists {
+		dirs := []string{l.def}
+		if l.got != nil {
+			dirs = *l.got
+		}
+		out := []string{}
+		for _, d := range dirs {
+			if d = strings.TrimSpace(d); d == "" {
+				return f, fmt.Errorf("%s.fleet.%s: an entry is empty", Key, l.key)
+			}
+			abs, err := expand(d, home)
+			if err != nil {
+				return f, fmt.Errorf("%s.fleet.%s: %w", Key, l.key, err)
+			}
+			out = append(out, abs)
+		}
+		*l.dest = out
+	}
+	return f, nil
 }
 
 // connectors reads the connectors block: plugin id to its settings, unknown keys refused.

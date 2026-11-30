@@ -88,6 +88,12 @@ func (a *API) hostRead(w http.ResponseWriter, r *http.Request, op string, args m
 		apierr.Write(w, http.StatusServiceUnavailable, "hosts_unavailable", "this Cerberus serves no host monitor", nil)
 		return
 	}
+	a.recordedRead(w, r, op, args, read)
+}
+
+// recordedRead runs one read of the host contract, recorded through the gate when there is one
+// (main's beginRead); observe mode has no audit chain, so the read is not recorded.
+func (a *API) recordedRead(w http.ResponseWriter, r *http.Request, op string, args map[string]any, read func() (any, error)) {
 	if a.o.Gate == nil {
 		out, err := read()
 		if err != nil {

@@ -115,6 +115,7 @@ func newAPI(app *module.App, home string, lane *supervise.Service, g *gate.Gate,
 		HostReads:   parts.reads(),
 		HostWriter:  parts.writer,
 		HostActions: parts.actions,
+		Fleet:       parts.fleet,
 		Projects: func() ([]config.ProjectDef, error) {
 			resolved, err := reg.Resolve()
 			if err != nil {

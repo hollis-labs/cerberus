@@ -37,7 +37,6 @@ const (
 	// main's verbs that a parallel branch is porting. Each decision below is owned by that branch
 	// and is removed by it when its verbs land (the stale check then insists).
 	ownerOpsDeploy = "Ops deploy carry-over (branch port/carry-ops-deploy, in flight)"
-	ownerFleet     = "fleet carry-over (branch port/carry-fleet, in flight)"
 )
 
 type parityDecision struct{ owner, reason string }
@@ -92,9 +91,6 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus resource sync --reason":              {obsolete, "the reason of --break-glass"},
 	"cerberus resource ensure-fresh --break-glass": {obsolete, "as resource apply --break-glass; ensure-fresh passed it to the verb it chose"},
 	"cerberus resource ensure-fresh --reason":      {obsolete, "the reason of --break-glass"},
-
-	// Main's fleet suite (#122 to #125; sync-carryover items 1 to 3).
-	"cerberus fleet": {ownerFleet, "fleet probe, inventory, stage-probe and audit are carried onto the port's packages by the fleet carry-over"},
 
 	// Main's Ops deploy sink (#129; sync-carryover item 6): `deploy record` and the Ops reference
 	// flags on the four deploy-shaped resource verbs. The branch that ports them removes these.

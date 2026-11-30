@@ -71,7 +71,13 @@ func listBy(keep func(string) bool) []PendingTool {
 		if _, served := handlers[d.Name]; served {
 			continue
 		}
-		if o := ownerOf(d.Name); keep(o) {
+		o := ownerOf(d.Name)
+		if o == OwnerHere {
+			// In the catalog with no handler and no owner: not served, so it is pending (the
+			// parity test then fails until it gets a handler or an owner).
+			o = OwnerUnassigned
+		}
+		if keep(o) {
 			out = append(out, PendingTool{Name: d.Name, Owner: o})
 		}
 	}
