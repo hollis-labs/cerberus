@@ -244,7 +244,7 @@ func (c *cerberus) serve(ctx context.Context) error {
 	// the identity middleware (the session cookie becomes the bearer the guard verifies, and
 	// cookie writes need X-Requested-With and a same-origin Origin), then the host (guard,
 	// routes).
-	handler = api.KeyGuard(id.Middleware(handler))
+	handler = api.KeyGuard(id.Middleware(handler), api.StoreLiveKeys(database.From(app)))
 	// Stop order (plan section 4.4): HTTP stops accepting and drains first; then, deferred, the
 	// background loops (scheduler, then host monitor and janitor, snapshot recorder and event
 	// export, each flushed), the approvals sweeper, then the resource monitor, which stops no
