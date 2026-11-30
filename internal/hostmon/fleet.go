@@ -564,13 +564,13 @@ func (f *Fleet) stageOne(ctx context.Context, h hosts.Host, exe, digest string) 
 	}
 	final := home + "/" + fleetProbeRel
 	tmp := final + ".staging"
-	if _, _, err := f.exec(ctx, def, fmt.Sprintf(`mkdir -p %s`, shellQuote(filepath.Dir(final)))); err != nil {
-		r.Status, r.Reason = "error", err.Error()
+	if _, _, merr := f.exec(ctx, def, fmt.Sprintf(`mkdir -p %s`, shellQuote(filepath.Dir(final)))); merr != nil {
+		r.Status, r.Reason = "error", merr.Error()
 		return r
 	}
 	res := sshResource(def)
-	if _, err := put.Put(ctx, &res, exe, tmp); err != nil {
-		r.Status, r.Reason = "error", err.Error()
+	if _, perr := put.Put(ctx, &res, exe, tmp); perr != nil {
+		r.Status, r.Reason = "error", perr.Error()
 		return r
 	}
 	check, code, err := f.exec(ctx, def, fmt.Sprintf(`chmod 755 %[1]s && sha256sum %[1]s | cut -d' ' -f1 && mv -f %[1]s %[2]s`, shellQuote(tmp), shellQuote(final)))

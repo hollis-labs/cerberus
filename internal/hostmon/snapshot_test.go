@@ -140,8 +140,8 @@ func TestFleetSnapshotMetricsAndBuckets(t *testing.T) {
 	at := now.Add(time.Second)
 	st.LastAttempt = &at
 	r.advance(time.Second)
-	if err := r.store.PutStatus(context.Background(), st); err != nil {
-		t.Fatal(err)
+	if perr := r.store.PutStatus(context.Background(), st); perr != nil {
+		t.Fatal(perr)
 	}
 	out, err = r.reads.FleetSnapshot(context.Background(), FleetSnapshotQuery{})
 	if err != nil {

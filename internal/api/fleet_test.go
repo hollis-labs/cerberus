@@ -43,11 +43,11 @@ func (s *stageSSH) Exec(_ context.Context, res *resource.Resource, command strin
 	case strings.HasPrefix(command, `printf '%s\n' "$HOME"`):
 		switch res.ID {
 		case "w2-ssh":
-			return &sshconn.ExecResult{Stdout: "/home/op\n" + uname + "\n" + s.digest + "\n"}, nil
+			return &sshconn.ExecResult{Stdout: "/srv/op\n" + uname + "\n" + s.digest + "\n"}, nil
 		case "w3-ssh":
-			return &sshconn.ExecResult{Stdout: "/home/op\nPlan9 mips\n"}, nil
+			return &sshconn.ExecResult{Stdout: "/srv/op\nPlan9 mips\n"}, nil
 		}
-		return &sshconn.ExecResult{Stdout: "/home/op\n" + uname + "\n"}, nil
+		return &sshconn.ExecResult{Stdout: "/srv/op\n" + uname + "\n"}, nil
 	case strings.HasPrefix(command, "mkdir -p "):
 		return &sshconn.ExecResult{}, nil
 	case strings.HasPrefix(command, "chmod 755 "):
@@ -198,7 +198,7 @@ func TestFleetStageProbeIsAGatedWrite(t *testing.T) {
 			t.Errorf("%s: %s (%s), want %s", r.Name, r.Status, r.Reason, want[r.Name])
 		}
 	}
-	if len(ssh.puts) != 1 || !strings.HasPrefix(ssh.puts[0], "w1-ssh: "+f.Executable+" -> /home/op/.local/share/cerberus/fleet-probe/cerberus.staging") || !ssh.intent[0] {
+	if len(ssh.puts) != 1 || !strings.HasPrefix(ssh.puts[0], "w1-ssh: "+f.Executable+" -> /srv/op/.local/share/cerberus/fleet-probe/cerberus.staging") || !ssh.intent[0] {
 		t.Fatalf("uploads %v, write intent %v", ssh.puts, ssh.intent)
 	}
 	var staged bool

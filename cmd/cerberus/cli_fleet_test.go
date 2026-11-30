@@ -149,8 +149,8 @@ func TestFleetAuditVerb(t *testing.T) {
 	if err != nil || !strings.Contains(string(msg), "fleet audit: 3 new finding(s)") || !strings.Contains(string(msg), "state in "+state) {
 		t.Fatalf("notify: %v %s", err, msg)
 	}
-	if err := os.Remove(notified); err != nil {
-		t.Fatal(err)
+	if rerr := os.Remove(notified); rerr != nil {
+		t.Fatal(rerr)
 	}
 
 	out, err = runFleet(t, c.fleetAuditCommand(client), append(args, "--json")...)

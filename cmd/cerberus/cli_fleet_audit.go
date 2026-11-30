@@ -155,7 +155,7 @@ func findDescriptors(dirs []string) []string {
 		base := strings.Count(filepath.Clean(root), string(filepath.Separator))
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
-				return nil
+				return nil //nolint:nilerr // an unreadable entry is skipped, as main's walk did
 			}
 			if d.IsDir() {
 				if strings.Count(p, string(filepath.Separator))-base >= 3 || (p != root && strings.HasPrefix(d.Name(), ".")) {
@@ -221,9 +221,12 @@ func saveAuditState(dir string, rep *fleetaudit.Report, keep int) error {
 	if err := writeJSONFile(filepath.Join(reports, name), rep); err != nil {
 		return err
 	}
-	ents, err := os.ReadDir(reports)
-	if err != nil || keep <= 0 {
+	if keep <= 0 {
 		return nil
+	}
+	ents, err := os.ReadDir(reports)
+	if err != nil {
+		return nil //nolint:nilerr // pruning old reports is best effort, as main's
 	}
 	var names []string
 	for _, e := range ents {

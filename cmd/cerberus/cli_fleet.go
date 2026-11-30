@@ -164,7 +164,7 @@ func (c *cerberus) fleetResourceRefs() ([]fleetprobe.ResourceRef, string) {
 	if err != nil {
 		return nil, "cerberus registry: " + err.Error()
 	}
-	if _, err := os.Stat(reg.IndexPath()); err != nil {
+	if _, serr := os.Stat(reg.IndexPath()); serr != nil {
 		return nil, ""
 	}
 	resolved, err := reg.Resolve()

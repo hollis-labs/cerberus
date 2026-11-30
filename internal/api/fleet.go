@@ -118,8 +118,8 @@ func (a *API) fleetStageProbe(w http.ResponseWriter, r *http.Request) {
 	if len(bytes.TrimSpace(data)) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&b); err != nil {
-			hostErr(w, fmt.Errorf("%w: the request body is not valid: %w", hostmon.ErrInvalid, err))
+		if derr := dec.Decode(&b); derr != nil {
+			hostErr(w, fmt.Errorf("%w: the request body is not valid: %w", hostmon.ErrInvalid, derr))
 			return
 		}
 	}
