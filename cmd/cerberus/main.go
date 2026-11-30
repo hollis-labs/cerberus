@@ -10,18 +10,24 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
+	gmcp "github.com/hollis-labs/libs/mcp/plugin-mcp/go-mcp/server"
 	"github.com/hollis-labs/substrate/boot"
 	"github.com/hollis-labs/substrate/modules/cli"
 	"github.com/hollis-labs/substrate/modules/database"
+	smcp "github.com/hollis-labs/substrate/modules/mcp"
 
 	"github.com/hollis-labs/cerberus/internal/api"
+	"github.com/hollis-labs/cerberus/internal/datadir"
+	cmcp "github.com/hollis-labs/cerberus/internal/mcp"
 	"github.com/hollis-labs/cerberus/internal/pluginhost"
+	"github.com/hollis-labs/cerberus/internal/policy"
 	"github.com/hollis-labs/cerberus/internal/redact"
 	"github.com/hollis-labs/cerberus/internal/storage"
 )
@@ -67,6 +73,11 @@ func run(ctx context.Context, getenv func(string) string, args []string) error {
 		// Help, version, config and the read verbs open and create nothing: no data directory,
 		// no database, no signing key. Only the modules that read config start.
 		modules, opts = pickModules(readOnlyModules), boot.Options{}
+	}
+	if servesMCP(args) {
+		// Main's MCP instructions (CW-20261115-0043): what Cerberus is and the applied posture,
+		// sent to every client at initialize, over /mcp and over stdio alike.
+		smcp.UseServerOptions(gmcp.WithInstructions(cmcp.Instructions(mcpPosture(getenv))))
 	}
 	started, err := boot.StartWith(ctx, substrateApp, modules, substrateConfigJSON, opts)
 	if err != nil {
@@ -166,7 +177,7 @@ func isStdioMCP(args []string) bool {
 
 // needsData reports whether the command line runs a command bound to the data (the database,
 // the signing key, the data directory): serve (also the default with no command) and the offline
-// identity commands. Help anywhere on the line, version, config, health, completion, the read
+// identity commands (setup, setup-link, recover, key create). Help anywhere on the line, version, config, health, completion, the read
 // verbs (they call the serving Cerberus over HTTP), run-secrets (a managed service's start, which
 // must not open the database; whatever follows its "--" is the service's command line),
 // migrate-from, export-legacy, import-standby and manifest (they open what they need themselves:
@@ -189,10 +200,40 @@ func needsData(args []string) bool {
 	switch {
 	case len(words) == 0 || words[0] == "serve":
 		return true
-	case words[0] == "identity" && len(words) > 1 && (words[1] == "setup" || (words[1] == "key" && len(words) > 2 && words[2] == "create")):
+	case words[0] == "identity" && len(words) > 1 && (words[1] == "setup" || words[1] == "setup-link" || words[1] == "recover" ||
+		(words[1] == "key" && len(words) > 2 && words[2] == "create")):
 		return true
 	}
 	return false
+}
+
+// servesMCP reports whether the command line serves MCP: `cerberus mcp` (stdio) or serve (the
+// default with no command), whose /mcp is beside /api.
+func servesMCP(args []string) bool {
+	if isStdioMCP(args) {
+		return true
+	}
+	if !needsData(args) {
+		return false
+	}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a == "serve"
+		}
+	}
+	return true
+}
+
+// mcpPosture is the posture the instructions name, read once at start as main read it
+// (policy.Store.CurrentPosture): the policy files, vouched for by the audit chain under the data
+// directory. It reads and creates nothing else; nothing applied, or a data directory it cannot
+// resolve, reads as the baseline, which is secure.
+func mcpPosture(getenv func(string) string) policy.PostureSummary {
+	st := policy.Store{Dir: policyDir(home(getenv))}
+	if dirs, err := datadir.Resolve(getenv); err == nil {
+		st.AuditDir = filepath.Join(dirs.Data, "audit")
+	}
+	return st.CurrentPosture()
 }
 
 // pickModules keeps the start order of substrateModules.

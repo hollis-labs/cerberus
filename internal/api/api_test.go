@@ -309,7 +309,7 @@ func TestKeyGuardRefusesApproveOnKeys(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		_, _ = w.Write(b)
 	}))
-	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes"} {
+	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes", "/api/identity/me/keys"} {
 		for _, scopes := range []string{`["*"]`, `["cerberus.*"]`, `["cerberus.read","cerberus.approve"]`, `[" cerberus.approve "]`} {
 			reached = false
 			req := httptest.NewRequest("POST", path, strings.NewReader(`{"name":"k","scopes":`+scopes+`}`))

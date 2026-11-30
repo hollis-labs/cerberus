@@ -67,8 +67,13 @@ func TestMCPStdioCreatesNothingAndForwardsToServe(t *testing.T) {
 		return nil
 	}
 	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`)
-	if info, _ := answer(1)["result"].(map[string]any)["serverInfo"].(map[string]any); info["name"] != "cerberus" || info["version"] != "0.1.0" {
+	initRes, _ := answer(1)["result"].(map[string]any)
+	if info, _ := initRes["serverInfo"].(map[string]any); info["name"] != "cerberus" || info["version"] != "0.1.0" {
 		t.Fatalf("serverInfo %v", info)
+	}
+	// Main's instructions, with the posture (nothing applied: the baseline, secure).
+	if ins, _ := initRes["instructions"].(string); !strings.HasPrefix(ins, "Cerberus runs, deploys and inspects") || !strings.Contains(ins, "Posture: secure.") {
+		t.Fatalf("instructions %q", ins)
 	}
 	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
@@ -202,8 +207,28 @@ func TestMCPForwardsToServeAndTheAuditNamesTheChannel(t *testing.T) {
 	if code, body := post(""); code != http.StatusUnauthorized {
 		t.Fatalf("/mcp without a key: %d %s", code, body)
 	}
-	if code, body := post(read); code != http.StatusOK || !strings.Contains(body, `"name":"cerberus"`) {
+	if code, body := post(read); code != http.StatusOK || !strings.Contains(body, `"name":"cerberus"`) || !strings.Contains(body, "Posture: secure.") {
 		t.Fatalf("/mcp with a read key: %d %s", code, body)
+	}
+	// /mcp is loopback only (no mcp.allowed_hosts): a public Host, as a reverse proxy would
+	// forward it, and a cross-origin browser are refused even with a good key.
+	for name, set := range map[string]func(*http.Request){
+		"a public Host":       func(r *http.Request) { r.Host = "console.example.test" },
+		"a cross-site Origin": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example.test") },
+	} {
+		r, _ := http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(initialize)) //nolint:noctx // loopback child
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		r.Header.Set("Authorization", "Bearer "+read)
+		set(r)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("/mcp with %s: %d, want 403", name, resp.StatusCode)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
