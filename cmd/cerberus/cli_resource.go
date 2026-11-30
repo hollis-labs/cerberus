@@ -241,7 +241,11 @@ func opFailure(res api.OpResult, fallback string) error {
 // console and the command to run after; the command still fails (exit 1), as old's did, so a
 // script never takes a pending call for done. Named with --approval and still pending, it says
 // that approval is not approved yet.
-func pendingHint(err error, named string) error {
+func pendingHint(err error, named string) error { return pendingHintFlag(err, named, "--approval") }
+
+// pendingHintFlag is pendingHint for a verb whose approval flag is flag (the host and component
+// writes and host actions take main's --approval-id).
+func pendingHintFlag(err error, named, flag string) error {
 	var refused *apiError
 	if !errors.As(err, &refused) || refused.Code != string(gate.CodeApprovalPending) || refused.Approval == nil {
 		return err
@@ -249,5 +253,5 @@ func pendingHint(err error, named string) error {
 	if named != "" {
 		return fmt.Errorf("%w\napproval %s is not approved yet: the owner approves it on the console, signed in; then run this again", err, named)
 	}
-	return fmt.Errorf("%w\nApprove %s on the console, signed in as the owner, then run this again with --approval %s", err, refused.Approval.ID, refused.Approval.ID)
+	return fmt.Errorf("%w\nApprove %s on the console, signed in as the owner, then run this again with %s %s", err, refused.Approval.ID, flag, refused.Approval.ID)
 }

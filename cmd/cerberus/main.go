@@ -39,8 +39,12 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Getenv, os.Args[1:]); err != nil {
 		// Once, as main's did: the root silences cobra's own print, and the text goes through
-		// the redactor's regex net.
-		fmt.Fprintln(os.Stderr, "Error:", redact.ErrorText(err))
+		// the redactor's regex net. An error a verb already wrote as JSON (schedule --json) is
+		// not printed again.
+		var reported *reportedCommandError
+		if !errors.As(err, &reported) {
+			fmt.Fprintln(os.Stderr, "Error:", redact.ErrorText(err))
+		}
 		stop()
 		os.Exit(exitCode(err))
 	}

@@ -352,8 +352,8 @@ func TestKeyGuardReservesChannelKeyNames(t *testing.T) {
 		for body, want := range map[string]string{
 			`{"name":"cerberus-cli","scopes":["cerberus.read"]}`:                        "k_cli1",
 			`{"name":" cerberus-cli ","scopes":["cerberus.read"]}`:                      "k_cli1",
-			`{"name":"cerberus-mcp","scopes":["cerberus.read","identity.admin"]}`:       `not "identity.admin"`,
-			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","x"]}`: `not "x"`,
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","identity.admin"]}`:       `not \"identity.admin\"`,
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","x"]}`: `not \"x\"`,
 		} {
 			rec := post(path, body)
 			if rec.Code != 409 || reached || !strings.Contains(rec.Body.String(), `"code":"key_name_reserved"`) || !strings.Contains(rec.Body.String(), want) {
