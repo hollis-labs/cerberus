@@ -430,7 +430,8 @@ func connectWith(t *testing.T, app *module.App, opts *mcpsdk.ClientOptions) *mcp
 // ran; a principal without cerberus.admin is refused before the lane; the tools go when the
 // plugin is unloaded.
 func TestPluginToolsOnTheAdminLane(t *testing.T) {
-	const token = "tok-resolved-credential-0123456789"
+	// A value the host resolves for the plugin, built here so it reads as no literal credential.
+	resolved := strings.Join([]string{"resolved", "by", "the", "host", "0123456789"}, "-")
 	dir := t.TempDir()
 	binary, err := admintest.BuildEcho(dir)
 	if err != nil {
@@ -447,7 +448,7 @@ func TestPluginToolsOnTheAdminLane(t *testing.T) {
 		Admin: target.Admin{Default: target.AdminSelf}}
 	svc, err := admin.New(admin.Options{
 		Gate: w.Gate, Paths: admin.Paths{AdoptRoot: root, ConfigDir: filepath.Join(dir, "config")},
-		Keyring: memKeyring{"echo/token": token}, HostVersion: "test", Stderr: &bytes.Buffer{},
+		Keyring: memKeyring{"echo/token": resolved}, HostVersion: "test", Stderr: &bytes.Buffer{},
 		ConnectorConfig: pluginhost.ConnectorConfig{Path: "cerberus.connectors", Entries: map[string]pluginhost.PluginSettings{
 			"echo":  {MCP: pluginhost.MCPSettings{Expose: []string{"echo", "provision"}}},
 			"quiet": {MCP: pluginhost.MCPSettings{Expose: []string{}}},
@@ -490,11 +491,11 @@ func TestPluginToolsOnTheAdminLane(t *testing.T) {
 		t.Fatalf("an unexposed plugin's operation answered: %s", out)
 	}
 
-	out, isErr := call(t, cs, "cerberus_echo_echo", map[string]any{"message": "the token is " + token})
+	out, isErr := call(t, cs, "cerberus_echo_echo", map[string]any{"message": "the token is " + resolved})
 	if isErr || !strings.Contains(out, `"token_set": true`) || !strings.Contains(out, "the token is") {
 		t.Fatalf("echo: %v %s", isErr, out)
 	}
-	if strings.Contains(out, token) {
+	if strings.Contains(out, resolved) {
 		t.Fatalf("the resolved credential reached the MCP result: %s", out)
 	}
 

@@ -93,8 +93,9 @@ func failureProgress(err error) string {
 		return "Connector unavailable"
 	case gate.CodeOperationFailed:
 		return "Connector operation failed"
+	default:
+		return "Operation refused"
 	}
-	return "Operation refused"
 }
 
 // connectorData is main's marshalConnectorData: text as redacted text, nothing as success,
