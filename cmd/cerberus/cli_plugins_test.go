@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -139,5 +140,27 @@ func TestPluginReviewAtTheCLINamesTheOwnerPaths(t *testing.T) {
 	out, err := s.runPlugins(t, true, "echo\n", "connectors", "plugin", "managed", "review", "echo")
 	if err != nil || !strings.Contains(out, "Approve ") {
 		t.Fatalf("asking for the review: %v\n%s", err, out)
+	}
+}
+
+// `connectors describe <id>` is old's: the definition as JSON with the serving Cerberus's live
+// field (GET /api/connectors/live); an unknown id is old's error.
+func TestConnectorsDescribeAtTheCLI(t *testing.T) {
+	s := newReviewServer(t, "")
+	out, err := s.runPlugins(t, false, "", "connectors", "describe", "docker")
+	var desc struct {
+		ID         string           `json:"id"`
+		Live       *bool            `json:"live"`
+		Operations []map[string]any `json:"operations"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &desc) != nil || desc.ID != "docker" || desc.Live == nil || len(desc.Operations) == 0 {
+		t.Fatalf("describe docker: %v\n%s", err, out)
+	}
+	var live []string
+	if err = s.c.get(context.Background(), "/connectors/live", &live); err != nil || live == nil {
+		t.Fatalf("GET /api/connectors/live: %v %v", live, err)
+	}
+	if _, err = s.runPlugins(t, false, "", "connectors", "describe", "nope"); err == nil || err.Error() != `connector "nope" not found` {
+		t.Fatalf("describe nope: %v", err)
 	}
 }

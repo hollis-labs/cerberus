@@ -18,6 +18,7 @@ import (
 
 	"github.com/hollis-labs/cerberus/internal/admin"
 	"github.com/hollis-labs/cerberus/internal/api"
+	"github.com/hollis-labs/cerberus/internal/redact"
 	contract "github.com/hollis-labs/cerberus/pkg/connector"
 )
 
@@ -294,6 +295,55 @@ given as for 'cerberus connectors exec'.`,
 	planFlags.registerArgs(plan)
 	plan.Flags().BoolVar(&planFlags.ack, "ack", false, "plan the call as it would be sent with --ack")
 	return []*cobra.Command{exec, plan}
+}
+
+// connectorDescription is old's `connectors describe` answer: the definition and whether the
+// serving Cerberus can run it now.
+type connectorDescription struct {
+	contract.Definition
+	Live bool `json:"live"`
+}
+
+// connectorDescribeCommand is old's `connectors describe <connector-id>` over GET
+// /api/connectors, /api/connectors/live and /api/plugins/connectors: liveness is the serving
+// Cerberus's, as old took it from the daemon, and a managed plugin is live when it is loaded.
+// The JSON is old's, printed as Cerberus's own schema (a declared secret keeps its name).
+func connectorDescribeCommand(client func() (*apiClient, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:   "describe <connector-id>",
+		Short: "Show detailed connector discovery metadata",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cl, err := client()
+			if err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			var defs []contract.Definition
+			if err = cl.get(ctx, "/connectors", &defs); err != nil {
+				return err
+			}
+			live := map[string]bool{}
+			var liveIDs []string
+			if err = cl.get(ctx, "/connectors/live", &liveIDs); err != nil {
+				return err
+			}
+			for _, id := range liveIDs {
+				live[id] = true
+			}
+			if plugins, perr := managedPlugins(ctx, cl); perr == nil {
+				for _, p := range plugins {
+					live[p.ID] = p.Loaded
+				}
+			}
+			for _, def := range defs {
+				if def.ID == args[0] {
+					return printJSON(cmd.OutOrStdout(), redact.DeclaredSchema{Value: connectorDescription{Definition: def, Live: live[def.ID]}})
+				}
+			}
+			return fmt.Errorf("connector %q not found", args[0])
+		},
+	}
 }
 
 // runConnectorExec is old's runConnectorExec over HTTP: the arguments typed against the

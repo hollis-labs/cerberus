@@ -93,9 +93,7 @@ var cliDecisions = map[string]parityDecision{
 // each with why. Any other path of main.tree that is a pending stub fails
 // TestNoServedVerbIsPending: once a lane serves a verb's backend, its CLI verb must be a real
 // client.
-var pendingAllowed = map[string]string{
-	"cerberus connectors describe": "its live field needs the serving Cerberus's live-connector read, which no route serves; the definitions are served (connectors list) and `connectors exec` runs the operations",
-}
+var pendingAllowed = map[string]string{}
 
 // oldCommand is one line of main.tree.
 type oldCommand struct {

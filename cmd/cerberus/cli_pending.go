@@ -17,8 +17,9 @@ import (
 //
 // Slice 8b served the host writes, actions and capacity, components, pipelines and portfolio
 // health, and its CLI verbs are real clients now (cli_host_write.go, cli_pipeline.go,
-// cli_portfolio.go); schedule answers that the scheduler is off (cli_schedule.go). What is
-// left waits on no slice yet.
+// cli_portfolio.go); schedule answers that the scheduler is off (cli_schedule.go), and
+// connectors describe reads GET /api/connectors/live. No verb is pending now: the lists below
+// are empty, and the mechanism stays for an old verb whose backend is not served.
 
 // pendingAnnotation marks a pending command, for the parity test.
 const pendingAnnotation = "cerberus.pending"
@@ -39,9 +40,7 @@ type pendingSpec struct {
 }
 
 // pendingWhy is why a path is pending, by the longest prefix that names it.
-var pendingWhy = map[string]string{
-	"connectors describe": "the definitions are served (GET /api/connectors), but the live field needs the serving Cerberus's live-connector read, which no route serves yet; `cerberus connectors exec <id> <op>` runs the connector's operations",
-}
+var pendingWhy = map[string]string{}
 
 // pendingError is a pending verb's answer.
 func pendingError(path string) error {
@@ -130,6 +129,4 @@ func addFlagSpec(fs *pflag.FlagSet, f flagSpec) error {
 	return nil
 }
 
-var pendingSpecs = []pendingSpec{
-	{path: "connectors describe", use: "describe <connector-id>", short: "Show detailed connector discovery metadata", group: false, flags: []flagSpec{}},
-}
+var pendingSpecs = []pendingSpec{}

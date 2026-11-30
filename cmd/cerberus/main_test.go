@@ -636,7 +636,7 @@ func TestAnErrorPrintsOnceAsMainsDid(t *testing.T) {
 	}{
 		{[]string{"pipeline", "list"}, "Error: no API key at ", false},
 		{[]string{"schedule", "list"}, "Error: unavailable: cerberus schedule list: the scheduler is off in this Cerberus (cerberus.scheduler.enabled)", false},
-		{[]string{"connectors", "describe", "x"}, "Error: cerberus connectors describe: pending (no slice owns it yet): ", false},
+		{[]string{"connectors", "describe", "x"}, "Error: no API key at ", false},
 		{[]string{"resource", "list"}, "Error: no API key at ", false},
 		{[]string{"resource", "list", "--bogus"}, "Error: unknown flag: --bogus", true},
 		{[]string{"resource", "status"}, "Error: accepts 1 arg(s), received 0", true},

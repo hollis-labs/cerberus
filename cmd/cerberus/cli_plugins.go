@@ -86,6 +86,7 @@ as for install: on the console, or here with --approval <id>.`,
 	connectors := &cobra.Command{Use: "connectors", Short: "Connectors and their plugins"}
 	connectors.AddCommand(plugin)
 	connectors.AddCommand(connectorExecCommands(client)...)
+	connectors.AddCommand(connectorDescribeCommand(client))
 	return []*cobra.Command{connectors}
 }
 
