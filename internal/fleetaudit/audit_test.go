@@ -6,11 +6,13 @@ import (
 	"github.com/hollis-labs/cerberus/internal/config"
 	"github.com/hollis-labs/cerberus/internal/fleetprobe"
 	"github.com/hollis-labs/cerberus/internal/hostmon"
+	"github.com/hollis-labs/cerberus/internal/secrets"
 	"github.com/hollis-labs/cerberus/internal/testhome"
 )
 
-// TestMain keeps these tests out of the operator's home (internal/testhome).
-func TestMain(m *testing.M) { testhome.Main(m) }
+// TestMain keeps these tests out of the operator's home (internal/testhome) and off the OS
+// credential store (fleetaudit links internal/secrets through internal/hostmon).
+func TestMain(m *testing.M) { secrets.MockStoreForTests(); testhome.Main(m) }
 
 func n(i int) *int { return &i }
 
