@@ -98,9 +98,9 @@ func TestAuthEnforcedEndToEnd(t *testing.T) {
 		req, _ := http.NewRequest("GET", base+"/api/resources", nil) //nolint:noctx // loopback child
 		req.Host = host
 		req.Header.Set("Authorization", "Bearer "+key)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
+		resp, derr := http.DefaultClient.Do(req)
+		if derr != nil {
+			t.Fatal(derr)
 		}
 		b, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()

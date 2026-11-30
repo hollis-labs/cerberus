@@ -19,7 +19,7 @@ func TestRegisterRefusesAnUnfilledPathPlaceholder(t *testing.T) {
 			}
 			dir := t.TempDir()
 			path := filepath.Join(dir, name)
-			if err := os.WriteFile(path, raw, 0o600); err != nil {
+			if err := os.WriteFile(path, raw, 0o600); err != nil { //nolint:gosec // the test's own temp dir
 				t.Fatal(err)
 			}
 			reg := newRegistry(t)
@@ -30,7 +30,7 @@ func TestRegisterRefusesAnUnfilledPathPlaceholder(t *testing.T) {
 				t.Fatalf("a refused register wrote the index: %+v", entries)
 			}
 			filled := strings.ReplaceAll(string(raw), "<OLD_DAEMON_PATH>", "/usr/local/bin:/usr/bin:/bin")
-			if err := os.WriteFile(path, []byte(filled), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte(filled), 0o600); err != nil { //nolint:gosec // the test's own temp dir
 				t.Fatal(err)
 			}
 			if _, err := reg.Register(path); err != nil {
