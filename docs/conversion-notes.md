@@ -7,7 +7,7 @@ adds its rows. The plan is `docs/substrate-port-plan.md`.
 
 | Gap | Status |
 |---|---|
-| BOM does not pin `libs/mesh/eventbus` (event export); `substrate pins check` fails on that line. | Coming in @substrate-manager's BOM raise (CW-20261114-0093). |
+| BOM does not pin `libs/mesh/eventbus` (event export); `substrate pins check` fails on that line. | Closed by the pin of 2026-11-30: the BOM lists eventbus v0.2.0 and `pins check` passes (`docs/substrate-port/substrate-pin-20261130.md`). |
 | BOM does not pin `libs/security/webauthn` (passkey approvals). | Not pinned until the owner decides whether passkey approvals stay. Every package that depends on it is out of this branch (`docs/architecture.md`). |
 | `substrate scan-public --ref HEAD` reports findings carried from `main` (test fixtures with fake keys, example paths and addresses in docs; tree and history). None come from the port's own files. | Needs triage: fix or allowlist with a reason, owner sign-off for history. |
 | Code carried from `main` has lint findings that `main` never gated in full. | CI lints new issues only; each slice cleans what it ports. |
@@ -66,7 +66,7 @@ The remaining old variables (`CERBERUS_PRINCIPAL`, `CERBERUS_DOCKER_PATH`, `CERB
 |---|---|
 | Daemon on a unix socket | HTTP on `httphost.addr`, default `127.0.0.1:4786` (loopback only) |
 | Console `cerberus web` on `127.0.0.1:4783` | Same process as the API (slice 11) |
-| `cerberus mcp-http` on `127.0.0.1:4785` (OAuth resource server, `cerberus:read`-style scopes) | `/mcp` on the same listener as `/api` (`127.0.0.1:4786`), behind an API key holding `cerberus.read`; each tool then needs its own `cerberus.*` scope. The old colon scopes and `--no-auth` are gone |
+| `cerberus mcp-http` on `127.0.0.1:4785` (OAuth resource server, `cerberus:read`-style scopes) | `/mcp` on the same listener as `/api` (`127.0.0.1:4786`), behind an API key holding `cerberus.read`; each tool then needs its own `cerberus.*` scope. The old colon scopes and `--no-auth` are gone. `/mcp` takes only a loopback `Host` and a same-origin (or absent) `Origin` (403 otherwise); `mcp.allowed_hosts` is not set, so it is not reachable under the console's public name |
 | — | `GET /healthz`: `{"status":"ok","checks":{"database":"ok"}}` |
 | Socket routes `/health`, `/resources…`, `/hosts` (tachyon, tether sysop) | The legacy-route set under `/api` with the same shapes, behind an API key (`docs/substrate-port/legacy-routes.md`, an approved cross-app contract) |
 | Socket `GET /projects`, `GET /hosts/{name}`, `POST /hosts/{name}/probe`, `GET /hosts/{name}/status`, `/hosts/_status`, `/hosts/{name}/samples`, `/hosts/_monitor`, `/hosts/_events` | The same under `/api` with the same shapes, all `cerberus.read`. In supervise mode each host read is recorded as the old host operation (an audited read); a probe measures over the outpost with the token file read in place. In observe mode a probe answers 409 `observe_mode` (it would write the old build's state file) and the reads are not recorded. **Dropped:** the events stream (`Accept: text/event-stream` on `/hosts/_events`): no client calls it (`docs/substrate-port/inventory-clients.md` lists no caller); the JSON route and `cerberus_host_events` are carried. If a caller turns up, it comes back |
@@ -83,7 +83,7 @@ The remaining old variables (`CERBERUS_PRINCIPAL`, `CERBERUS_DOCKER_PATH`, `CERB
 |---|---|
 | `config.yaml` `host_monitor:` (same keys) | `cerberus.host_monitor` in the override file. Probing and the janitor run in supervise mode only; probing only when `enabled` |
 | `config.yaml` `build.install_after_build` (default `true`) | `cerberus.build.install_after_build` (default `true`, old's): the global default of `resource deploy`'s install step, below the resource's own `install_after_build` and the CLI's `--install-after-build`. The registry's project configs no longer set it. `migrate-from` carries an old value into the fragment |
-| `config.yaml` `web.public_url` | No key of its own. `migrate-from` reports the value and writes it into the fragment as a comment: the console's public origin goes in `identity.allowed_origins` with `identity.trusted_proxy: true` behind the TLS proxy (the console's host section) |
+| `config.yaml` `web.public_url` | No key of its own. `migrate-from` reports the value and writes it into the fragment as a comment: the console's public origin goes in `identity.allowed_origins` with `identity.trusted_proxy: true` behind the TLS proxy (the console's host section). `trusted_proxy` believes `X-Forwarded-Proto` only from a loopback peer, so the proxy runs on the same host; one on another host needs `identity.secure_cookies: always` |
 | `events.yaml` `export.{enabled, grace_seconds, interval_seconds, hub.enabled}` | `cerberus.event_export.{enabled, grace_seconds, interval_seconds, hub}`, off by default; `migrate-from` transforms `events.yaml` |
 | The scheduling core, built and never started; no key | `cerberus.scheduler.enabled` (default `false`). Enabled, it refuses to start while its `gosched_*` or `cerberus_schedule_*` tables hold rows, naming them, unless `cerberus.scheduler.allow_existing: true`; a refusal fails its `/healthz` check and never stops Cerberus |
 | — | `/healthz` gains `telemetry`: an error while host-monitor writes are held in memory because the Telemetry store fails (up to 1000, oldest dropped and counted) |
@@ -95,7 +95,7 @@ The remaining old variables (`CERBERUS_PRINCIPAL`, `CERBERUS_DOCKER_PATH`, `CERB
 | Old | New |
 |---|---|
 | `cerberus daemon --foreground` | `cerberus serve` (also the default with no command) |
-| `cerberus mcp` (stdio, dialling the daemon socket) | `cerberus mcp`: the same tools (main's catalog, same names and input schemas), forwarding to the serving Cerberus with its own key, named `cerberus-mcp` (read, operate, admin; created at D6), from `cerberus.mcp_key_file` (default `~/.config/cerberus/mcp.key`); it creates nothing. The gate records its calls via `mcp_stdio` with the MCP client's name, HTTP `/mcp` via `mcp_http`, and the CLI's key (named `cerberus-cli`, D6) via `cli`. No serving Cerberus: each call fails naming the address. **Not yet:** the posture instructions main sent on initialize (Substrate gap CW-20261115-0043) |
+| `cerberus mcp` (stdio, dialling the daemon socket) | `cerberus mcp`: the same tools (main's catalog, same names and input schemas), forwarding to the serving Cerberus with its own key, named `cerberus-mcp` (read, operate, admin; created at D6), from `cerberus.mcp_key_file` (default `~/.config/cerberus/mcp.key`); it creates nothing. The gate records its calls via `mcp_stdio` with the MCP client's name, HTTP `/mcp` via `mcp_http`, and the CLI's key (named `cerberus-cli`, D6) via `cli`. No serving Cerberus: each call fails naming the address. On initialize, over stdio and over `/mcp`, the client gets main's instructions with the applied posture (CW-20261115-0043, through `mcp.UseServerOptions`), read once at start: a posture changed later reaches clients when the process restarts |
 | MCP `cerberus_ssh_status`, `cerberus_docker_ps`, `cerberus_docker_logs` (reads, `cerberus:read` on mcp-http) | Served by the admin lane's operations route, so they need `cerberus.admin` (stricter, never wider). The other connector, ssh and docker tools keep their old effect's scope |
 | — | `--help`, `version`, `config`, `health`, the read verbs, `run-secrets` and unknown words start only the modules that read config: no data directory, database or signing key is created (safe to run on the operator's account) |
 | — | `cerberus identity setup` (offline owner), `cerberus identity key create` (refuses `*`, `cerberus.*` and `cerberus.approve`) |
@@ -211,6 +211,18 @@ it. `sessions.json` is parsed, and the whole report is written to `<data>/sideca
 ## Post-adoption improvements
 
 Steps to take after the new build is accepted. None blocks the cutover.
+
+- From the Substrate pin of 2026-11-30 (`docs/substrate-port/substrate-pin-20261130.md`), left out to keep the bump
+  to adoption:
+  - `httphost.Harden` in code (panic guard, body limit, access log). Listing the console's public name in
+    `httphost.allowed_hosts` in the override turns on the Host check from config alone; that is a cutover override
+    decision, and the check the cutover's live verification expects ("an unknown `Host` refused") depends on it.
+  - The identity policy keys: passkeys (`identity.public_url`, `identity.passkeys`) and a second factor
+    (`identity.require_second_factor`, TOTP). The TOTP, invite, recovery and self-service key routes are mounted by
+    the module and unused by the console.
+  - `identity.Service.WatchKeys`, to record key creation and revocation in Cerberus's audit chain.
+  - MCP over HTTP under the console's public name (`mcp.allowed_hosts`, `mcp.allowed_origins`): not a stated
+    requirement, so `/mcp` stays loopback only.
 
 - Adopt Substrate's `modules/scheduler` through `Engine(app)` and `UseRunner` (option B) when the scheduler is turned
   on. Today the scheduling core builds its own engine over the same tables, so the module stays out of the manifest

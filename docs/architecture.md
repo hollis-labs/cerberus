@@ -211,6 +211,13 @@ the transition.
 directory like the database. The owner is created offline (`cerberus identity setup`, password on stdin). Machine
 callers get API keys (`cerberus identity key create`).
 
+The identity module also mounts, on its own (Substrate pin of 2026-11-30): self-service keys
+(`/api/identity/me/keys`), TOTP (`/api/identity/totp*`), invites (`/api/identity/invites`, `/api/invite/*`), recovery
+(`/api/recover*`) and the offline verbs `cerberus identity setup-link` and `identity recover` (data commands, like
+`setup`). Passkeys stay off (no `identity.public_url`). Its tables are created by its own migrations, recorded in
+`identity_schema`; the first start on that pin upgrades an older database in place. These are framework routes; the
+console does not use them yet (post-adoption improvements in `docs/conversion-notes.md`).
+
 `internal/api` holds every route in one table with the scope the guard enforces:
 - `cerberus.read`, `.operate`, `.admin` and `.approve` (plan section 4.3);
 - the mux and the scope table are both built from it;
@@ -259,7 +266,7 @@ Observe mode:
   or parent). An API key, any token minted at `/api/token` (from a key or from the owner's own session), and local
   trust get `403 user_required`.
 - No machine credential may be minted with `*`, `cerberus.*` or `cerberus.approve`. `api.KeyGuard` refuses this on
-  `POST /api/identity/keys` and `/api/identity/pairing-codes`, and the offline `identity key create` refuses the
+  `POST /api/identity/keys`, `/api/identity/pairing-codes` and `/api/identity/me/keys`, and the offline `identity key create` refuses the
   same scopes.
 
 **Owner-session approvals.** Passkeys are gone (decision 0.1). The decide route passes `gate.OwnerSession` (the

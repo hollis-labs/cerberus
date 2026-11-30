@@ -25,8 +25,10 @@ func RefusedKeyScope(scope string) string {
 	return ""
 }
 
-// mintRoutes are the identity routes that create a machine credential with scopes.
-var mintRoutes = map[string]bool{"/api/identity/keys": true, "/api/identity/pairing-codes": true}
+// mintRoutes are the identity routes that create a machine credential with scopes: the admin
+// keys route, pairing codes, and a person's own keys (mounted by identity since the pin of
+// 2026-11-30; a session holding approve could otherwise put it on a key there).
+var mintRoutes = map[string]bool{"/api/identity/keys": true, "/api/identity/pairing-codes": true, "/api/identity/me/keys": true}
 
 // KeyGuard refuses a request that would mint a machine credential holding a refused scope
 // (RefusedKeyScope). It wraps the handler the identity routes are served from.

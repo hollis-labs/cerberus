@@ -394,6 +394,7 @@ func TestHelpAndVersionCreateNothing(t *testing.T) {
 func TestNeedsData(t *testing.T) {
 	for args, want := range map[string]bool{
 		"": true, "serve": true, "identity setup --username o": true, "identity key create --name k": true,
+		"identity setup-link --ttl 10m": true, "identity recover --user o": true, "identity key": false,
 		"--help": false, "serve --help": false, "version": false, "config": false, "health": false,
 		"resource list": false, "resource status web": false, "status": false,
 		"mcp": false, "lockdown --reason x": false, "freeze --scope env=prod": false, "freeze --off frz_1": false, "breaker reset sus_1": false, "identity": false, "nonsense": false,
