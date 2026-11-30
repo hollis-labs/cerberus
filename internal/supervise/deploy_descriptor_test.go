@@ -31,6 +31,7 @@ const (
 	// PATH, so it never reaches the unit.
 	renderPath     = "/opt/legacy/cerberus-legacy/0123abcd:/usr/local/bin:/usr/bin:/bin"
 	oldPathMarker  = "<OLD_DAEMON_PATH>"
+	descriptorPath = "~/.local/libexec/cerberus-substrate:" + oldPathMarker
 	descriptorRoot = "../../deploy"
 )
 
@@ -73,8 +74,8 @@ func TestDeployDescriptorRendersTheSelfUnit(t *testing.T) {
 	}
 	pc := loadDescriptor(t, "cerberus-substrate.cerberus.yaml")
 	res := pc.Resources[0]
-	if env, _ := res.Config["env"].(map[string]any); env["PATH"] != oldPathMarker {
-		t.Fatalf("the repository's descriptor must carry the placeholder %s, never a live PATH: %v", oldPathMarker, env["PATH"])
+	if env, _ := res.Config["env"].(map[string]any); env["PATH"] != descriptorPath {
+		t.Fatalf("the repository's descriptor PATH must be %s (a placeholder, never a live PATH): %v", descriptorPath, env["PATH"])
 	}
 	if res.ID != shadowID || res.Project != "cerberus" || res.Connector != "local" || res.Type != "process" {
 		t.Fatalf("resource %+v", res)
@@ -93,7 +94,7 @@ func TestDeployDescriptorRendersTheSelfUnit(t *testing.T) {
 	if strings.Join(spec.Command, " ") != strings.Join(wantCmd, " ") {
 		t.Fatalf("command %q, want %q", spec.Command, wantCmd)
 	}
-	if len(spec.Env) != 3 || spec.Env["PATH"] != oldPathMarker || spec.Env["SUBSTRATE_CONFIG"] != filepath.Join(home, ".config/cerberus/substrate.yaml") ||
+	if len(spec.Env) != 3 || spec.Env["PATH"] != filepath.Join(home, ".local/libexec/cerberus-substrate")+":"+oldPathMarker || spec.Env["SUBSTRATE_CONFIG"] != filepath.Join(home, ".config/cerberus/substrate.yaml") ||
 		spec.Env["CERBERUS_DATA_DIR"] != filepath.Join(home, ".local/share/cerberus-substrate") {
 		t.Fatalf("env %v", spec.Env)
 	}
@@ -284,7 +285,7 @@ func withOldPath(r config.ResourceDef, oldPath string) config.ResourceDef {
 	for k, v := range r.Config["env"].(map[string]any) {
 		env[k] = v
 	}
-	env["PATH"] = oldPath
+	env["PATH"] = strings.Replace(env["PATH"].(string), oldPathMarker, oldPath, 1)
 	cfg["env"] = env
 	r.Config = cfg
 	return r
@@ -333,23 +334,43 @@ func renderFixture(t *testing.T, r config.ResourceDef, servingPath string) (stri
 	return name, string(unit)
 }
 
-// O8: the PATH new serves with is the one its renderer bakes into every workload unit that sets
-// none (cmd/cerberus/serve.go leaves the systemd backend's PATH to the process's own). Filled with
-// old's pre-B daemon PATH, the shadow unit gives new exactly that PATH, and every workload unit new
-// then renders is byte for byte the one main rendered under it: the first apply after the handoff
-// rewrites nothing and restarts nothing.
+// O8: serve hands cerberus.unit_path to the renderer (Systemd.Env.Path), so the PATH written into a
+// workload unit that sets none is the key's, not new's own. New's own PATH, from the filled
+// descriptor, puts $NEW's directory first and keeps old's pre-B PATH after it (plugins and dev
+// sessions inherit it); with the key set to old's pre-B PATH, every workload unit new renders is
+// byte for byte the one main rendered: the first apply after the handoff rewrites and restarts
+// nothing. (TestUnitPathKeyKeepsUnitsWhateverTheProcessPath shows the precedence through the lane.)
 func TestDeployDescriptorKeepsWorkloadUnitsAsOldRenderedThem(t *testing.T) {
-	shadow := withOldPath(loadDescriptor(t, "cerberus-substrate.cerberus.yaml").Resources[0], fixturePath)
-	_, unit := render(t, fixtureHome, shadow)
-	servingPath := unitPath(unit)
-	if servingPath != fixturePath {
-		t.Fatalf("the shadow unit's PATH is %q; new must serve with old's pre-B daemon PATH %q verbatim", servingPath, fixturePath)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
 	}
+	shadow := withOldPath(loadDescriptor(t, "cerberus-substrate.cerberus.yaml").Resources[0], fixturePath)
+	_, unit := render(t, home, shadow)
+	processPath := unitPath(unit)
+	newDir := filepath.Join(home, ".local/libexec/cerberus-substrate")
+	if processPath != newDir+":"+fixturePath {
+		t.Fatalf("new's own PATH is %q; want $NEW's directory, then old's pre-B PATH", processPath)
+	}
+	if strings.Contains(processPath, "cerberus-legacy") {
+		t.Fatalf("new's own PATH carries $LEGACY's directory: %q", processPath)
+	}
+	unitKey := fixturePath // cerberus.unit_path, set at D5 from the A4 capture
 	for _, c := range mainUnitCases(t) {
-		name, got := renderFixture(t, c.res, servingPath)
+		name, got := renderFixture(t, c.res, unitKey)
 		if name != c.unitName || got != string(c.golden) {
 			t.Errorf("%s: the unit new renders differs from main's (%s):\n%s", c.name, name, got)
 		}
+	}
+	// Without the key, new's own PATH would be written into the units.
+	changed := 0
+	for _, c := range mainUnitCases(t) {
+		if _, got := renderFixture(t, c.res, processPath); got != string(c.golden) {
+			changed++
+		}
+	}
+	if changed == 0 {
+		t.Fatal("new's own PATH changed no unit: the key would not be needed, and this test proves nothing")
 	}
 }
 

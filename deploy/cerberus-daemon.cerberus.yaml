@@ -32,12 +32,13 @@ resources:
       supervisor: systemd_user
       service_name: com.hollis-labs.cerberus
       env:
-        # The serving process's PATH is the PATH the renderer bakes into every workload unit that
-        # sets none (systemd.go renderUnit). It must be old's daemon PATH from before phase B, as
-        # the live units carry it, or the first apply under new rewrites and restarts them. That
-        # value is private: runbook A4 captures it and C1 writes it into the registered copy,
-        # which refuses to register while this placeholder is left.
-        PATH: <OLD_DAEMON_PATH>
+        # $NEW's directory first, so anything new spawns that runs `cerberus` reaches new; then old's
+        # daemon PATH from before phase B, for the toolchain directories plugins and dev sessions
+        # (which inherit this process's PATH) resolve through. The PATH written into workload units
+        # is cerberus.unit_path in the override, not this one (runbook O8). The old PATH is private:
+        # runbook A4 captures it and C1/F3 fill the registered copy, which is refused while the
+        # placeholder is left. Only a leading ~/ is expanded.
+        PATH: ~/.local/libexec/cerberus-substrate:<OLD_DAEMON_PATH>
         SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
         CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate
       port: 4786

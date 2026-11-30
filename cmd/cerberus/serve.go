@@ -370,6 +370,9 @@ func startSupervision(app *module.App) (supervision, error) {
 	service.SetStateRoot(dirs.Data)
 	opts := supervise.Options{Mode: cfg.Mode, Resources: resources, Home: home, StateDir: dirs.Data, SelfID: cfg.SelfResourceID,
 		InstallAfterBuild: cfg.Build.InstallAfterBuild}
+	// The PATH written into rendered units comes from cerberus.unit_path when set, not from this
+	// process's own PATH (runbook O8): the units stay the old build's, byte for byte.
+	opts.Systemd.Env.Path = cfg.UnitPath
 	if cfg.Mode == settings.ModeSupervise {
 		if err = superviseOptions(app, &opts, reg, dirs.Data, home); err != nil {
 			return supervision{}, err

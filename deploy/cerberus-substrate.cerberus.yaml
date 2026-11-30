@@ -13,8 +13,8 @@
 #   registry reports one warning (the resource names a project this file does not declare).
 # - No auto_start or auto_restart: old's monitor never starts new on its own; every start is a
 #   runbook step. The unit itself restarts on a crash (Restart=always, as every rendered unit).
-# - env PATH is <OLD_DAEMON_PATH>, old's daemon PATH from before phase B (runbook A4, C1, O8): new's
-#   own PATH is what it renders into workload units, so it must be the one the live units carry.
+# - env PATH is $NEW's directory, then <OLD_DAEMON_PATH> (old's pre-B daemon PATH, runbook A4). Workload
+#   units get cerberus.unit_path, not this PATH (runbook O8).
 # - No labels: an unlabeled target is read as production, which this is.
 kind: cerberus-project/v1
 owner: cerberus-substrate
@@ -37,12 +37,13 @@ resources:
       mode: os_service
       supervisor: systemd_user
       env:
-        # The serving process's PATH is the PATH the renderer bakes into every workload unit that
-        # sets none (systemd.go renderUnit). It must be old's daemon PATH from before phase B, as
-        # the live units carry it, or the first apply under new rewrites and restarts them. That
-        # value is private: runbook A4 captures it and C1 writes it into the registered copy,
-        # which refuses to register while this placeholder is left.
-        PATH: <OLD_DAEMON_PATH>
+        # $NEW's directory first, so anything new spawns that runs `cerberus` reaches new; then old's
+        # daemon PATH from before phase B, for the toolchain directories plugins and dev sessions
+        # (which inherit this process's PATH) resolve through. The PATH written into workload units
+        # is cerberus.unit_path in the override, not this one (runbook O8). The old PATH is private:
+        # runbook A4 captures it and C1/F3 fill the registered copy, which is refused while the
+        # placeholder is left. Only a leading ~/ is expanded.
+        PATH: ~/.local/libexec/cerberus-substrate:<OLD_DAEMON_PATH>
         SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
         CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate
       port: 4786

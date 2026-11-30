@@ -112,8 +112,8 @@ owner's name here (in the live notes, not in this file, where a name is private)
 | O5 | **Old schema set may include migrations 9 and 10.** `main` added `009_host_snapshot_metrics` and `010_host_probe_version`. The sync of 2026-11-30 (#132) makes `migrate-from` accept {1,2,3,5,6,7,8}, {…,8,9} and {…,8,9,10} (`internal/legacyimport/maindb.go`); any further migration on `main` needs the same change first. The D1 re-check prints the live set; the window goes on only if the `migrate-from` placed at C accepts exactly that set (A3's rehearsal against a fresh backup shows it). | the Cerberus Lead | the Cerberus Lead | before A3's rehearsal is final |
 | O6 | **Slice 8b CLI verbs.** On the branch this runbook was written against, `host set|remove|inventory|history|act|plan|capacity`, `component …`, `pipeline …`, `portfolio …` and `schedule …` still answer `pending (slice 8b)`. Item 12 needs slice 8b merged; the runbook uses only `$LEGACY host history`, which is unaffected. | slice 8b | the Cerberus Lead | phase A |
 | O7 | **hadron's key scopes** and the list of other machine callers (plan 6, `inventory-clients.md`). | the Cerberus Lead | Chrispian and the Cerberus Lead | D6 |
-| O8 | **New serves with old's pre-B daemon `PATH`.** The renderer bakes the serving process's own `PATH` into every workload unit that sets none (`cmd/cerberus/serve.go` leaves the systemd backend's `PATH` to `os.Getenv("PATH")`; `systemd.go` `renderUnit`). So new's unit `PATH` must be exactly the `PATH` old's daemon wrote the live units with, from **before** phase B: any other value (`$NEW`'s directory first, or B's `$LEGACY`-first `PATH`) rewrites every workload unit on its first apply and restarts it (tested: `TestDeployDescriptorKeepsWorkloadUnitsAsOldRenderedThem`, `TestAnotherServingPathBreaksRendererParity`). A4 captures it as `$RB/old-daemon-path`; the descriptors carry the placeholder `<OLD_DAEMON_PATH>` and C1/F3 fill the registered copies (the check refuses a `register` without the placeholder test); F3 writes it as a private drop-in, since the public one sets no `PATH`. It keeps the toolchain directories builds and dev sessions use. **Consequence:** `cerberus` through that `PATH` is old's install location (`<cli-on-path>`), which becomes `$NEW` only at D8. From C to D7 new is in observe mode and spawns nothing; from D7 to D8 (minutes, the freeze holds) a process new spawns that runs `cerberus` reaches the old CLI, whose daemon is in standby: reads come back marked `standby: true` and writes are refused with guidance naming the new CLI. Nothing is written; judged acceptable. **Recommended product change (not made):** wire `SystemdOptions.Env.Path` from a config key so the unit `PATH` no longer depends on new's own environment. | the Cerberus Lead | Chrispian and the Cerberus Lead | A4 |
-| O9 | **Phase B's `PATH` changes old's own renders.** B3 puts `$LEGACY`'s directory first in old's daemon `PATH`, so a unit old applies between B and D7 is rendered under it, differing from the live one. Until decided, B to D7 runs no `$LEGACY resource apply|deploy` on a workload (only `cerberus-substrate`, whose descriptor sets its `PATH`). The plan's B3 may need to keep old's `PATH` and pin `cerberus` some other way. | the Cerberus Lead | Chrispian and the Cerberus Lead | before B |
+| O8 | **The PATH in workload units: `cerberus.unit_path`.** The renderer writes a PATH into every workload unit that sets none. Without the key that is the serving process's own PATH (`serve.go` used to leave the systemd backend to `os.Getenv("PATH")`), so new serving with any PATH other than old's pre-B daemon PATH would rewrite every such unit on its first apply and restart it. **Fixed in the product:** `cerberus.unit_path` (`internal/settings`; `serve.go` hands it to the renderer; unset keeps the old behaviour; conversion-notes, Settings). A4 captures old's pre-B daemon PATH as `$RB/old-daemon-path`; D5c sets the key to it in `$OVERRIDE` (old's `config.yaml` has no PATH, so `migrate-from` cannot carry it). New's own PATH is then free: the descriptors and F3's private drop-in put `$NEW`'s directory first, then old's pre-B PATH (toolchain directories for the plugins and dev sessions, which inherit it); the descriptors carry `<OLD_DAEMON_PATH>` and C1/F3 fill the registered copies (the check refuses a `register` without the placeholder test). `cerberus` spawned by new resolves to `$NEW` from its first start, so there is no D7 to D8 window. Tested: `TestUnitPathKeyKeepsUnitsWhateverTheProcessPath` (the lane, with the process PATH `$NEW`-first), `TestDeployDescriptorKeepsWorkloadUnitsAsOldRenderedThem` (all main parity fixtures byte-identical), `TestUnitPath` (the key). | the Cerberus Lead | the Cerberus Lead | A4, D5 |
+| O9 | **Phase B's PATH changes old's own renders.** Plan B3 adds `Environment=PATH=<legacy-dir>:…` to old's daemon unit, and old writes its daemon PATH into every unit it renders, so a workload old applies between B and D7 (or after a rollback) gets a different unit and restarts. Until decided, B to D7 runs no `$LEGACY resource apply` or `deploy` on a workload (only on `cerberus-substrate`, whose descriptor sets its PATH). **Recommendation: B3 keeps the `ExecStart=` pin and drops the PATH line.** Trade-off: (1) With old's original PATH, a `cerberus` old's children run resolves to `<cli-on-path>`: the original installed build until D8, which talks to the same socket API as `$LEGACY`, so nothing changes for them. (2) From D2 old is in standby and its plugins and sessions are stopped, so it spawns nothing that runs `cerberus` after D8, when `<cli-on-path>` becomes `$NEW`. (3) After a rollback, R-DE step 6 points `<cli-on-path>` back to `$LEGACY` before old leaves standby. (4) The pin only matters if a child of old needs a verb that exists only in the slice 0 build, and none does. (5) Dropping it keeps every unit old renders identical to the live one from B onwards and removes the B-to-D7 apply ban. | the Cerberus Lead | Chrispian and the Cerberus Lead | before B |
 
 ## 3. Collected items
 
@@ -199,10 +199,11 @@ the cell's rehearsal script carries them.
 The Cerberus Lead takes the fixtures from the host into a private directory (`testdata/parity/README.md` gives the
 layout) and never into the repository. The test runs in the lab with that directory copied in.
 
-**`<OLD_DAEMON_PATH>`** (O8). The renderer bakes the serving process's own `PATH` into every workload unit that sets
-none, so new must serve with exactly the `PATH` old's daemon ran with when it wrote the live units: the daemon unit's
-`Environment` `PATH` **before phase B** (B3 changes it). Capture it here, into the private rollback directory, and use
-the same value as the fixtures' `env.yaml` `path`. It is a live value: it never goes into the repository.
+**`<OLD_DAEMON_PATH>`** (O8). Old wrote its daemon's `PATH` into every workload unit that sets none; new writes
+`cerberus.unit_path` there, so the key must be exactly that `PATH`: the daemon unit's `Environment` `PATH` **before
+phase B** (B3 changes it). Capture it here, into the private rollback directory; it also goes after `$NEW`'s
+directory in new's own `PATH` (C1, F3) and is the fixtures' `env.yaml` `path`. It is a live value: it never goes into
+the repository.
 
 ```sh
 install -d -m 0700 $RB
@@ -281,8 +282,9 @@ systemctl --user show -p ExecStart -p Environment $DAEMON_UNIT $CONSOLE_UNIT
 - **Stop if:** either is not.
 - **Rollback:** R-B.
 
-From here until D7, old renders any unit it applies under this new `PATH` (O9): run no `$LEGACY resource apply` or
-`deploy` on a workload, only on `cerberus-substrate`, whose descriptor sets its own `PATH`.
+If B3 keeps the PATH line (O9 recommends dropping it), old renders any unit it applies under this new `PATH` until D7:
+run no `$LEGACY resource apply` or `deploy` on a workload, only on `cerberus-substrate`, whose descriptor sets its own
+`PATH`.
 
 ### B4. Restart old
 
@@ -309,8 +311,8 @@ $LEGACY connectors plugin managed list
 ### C1. Descriptor, override and the first install [item 2]
 
 The descriptor comes from the deployed commit, into a file outside any checkout (a registered path must not
-disappear with a branch). Its `env: PATH` is the placeholder `<OLD_DAEMON_PATH>`; the registered copy carries the
-value A4 captured (O8), and is refused while the placeholder is left.
+disappear with a branch). Its `env: PATH` is `$NEW`'s directory, then the placeholder `<OLD_DAEMON_PATH>`; the
+registered copy carries the value A4 captured (O8), and is refused while the placeholder is left.
 
 ```sh
 ss -ltn 'sport = :4786'
@@ -338,7 +340,7 @@ $LEGACY register ~/.config/cerberus/cerberus-substrate.cerberus.yaml
 $LEGACY resource apply cerberus-substrate --ack
 fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow --restart-done
 systemctl --user cat $SHADOW_UNIT
-systemctl --user show -p Environment --value $SHADOW_UNIT | tr ' ' '\n' | sed -n 's/^PATH=//p' | diff - $RB/old-daemon-path
+systemctl --user show -p Environment --value $SHADOW_UNIT | tr ' ' '\n' | sed -n 's/^PATH=//p' | diff - <(echo "$(dirname "$NEW"):$(cat $RB/old-daemon-path)")
 ```
 
 - **Expect:** nothing listens on 4786 before; no registry owner `cerberus-substrate` before; `validate` reports one
@@ -346,10 +348,11 @@ systemctl --user show -p Environment --value $SHADOW_UNIT | tr ' ' '\n' | sed -n
   request; the real deploy installs, flips `$NEW` and **exits 10**, printing `cerberus resource reload
   cerberus-substrate --ack` (do not run that line: it is the old command through `PATH`; the two `$LEGACY` lines
   replace it); `apply` creates and starts `$SHADOW_UNIT`; `--restart-done` passes the health check. The unit's
-  `ExecStart` is `$NEW serve` with `SUBSTRATE_CONFIG` and `CERBERUS_DATA_DIR`; its `PATH` is exactly
-  `$RB/old-daemon-path` (the `diff` prints nothing), never the phase B `PATH` with `$LEGACY`'s directory (O8).
-- **Stop if:** 4786 is taken, the owner already exists, the placeholder is left, the unit's `PATH` differs from
-  `$RB/old-daemon-path`, a validation error, the apply asks an approval the owner does not give, or health fails.
+  `ExecStart` is `$NEW serve` with `SUBSTRATE_CONFIG` and `CERBERUS_DATA_DIR`; its `PATH` is `$NEW`'s
+  directory followed by `$RB/old-daemon-path` (the `diff` prints nothing), never the phase B `PATH` with `$LEGACY`'s
+  directory (O8).
+- **Stop if:** 4786 is taken, the owner already exists, the placeholder is left, the unit's `PATH` is not `$NEW`'s
+  directory followed by `$RB/old-daemon-path`, a validation error, the apply asks an approval the owner does not give, or health fails.
 - **Rollback:** R-C.
 
 ### C2. New in observe mode
@@ -380,9 +383,8 @@ ps --ppid "$(systemctl --user show -p MainPID --value $SHADOW_UNIT)" -o pid,cmd
 ```
 
 - **Expect:** no difference in ids and statuses; new holds no file under `~/.cerberus` or old's database open for
-  writing (`lsof` mode `r` only); no child process of new; A4's parity holds, and new's own process `PATH`
-  (`tr '\0' '\n' < /proc/<new-pid>/environ | grep ^PATH=`) is `$RB/old-daemon-path`, the `PATH` it renders into
-  workload units (O8); observe mode reports no resource as
+  writing (`lsof` mode `r` only); no child process of new; A4's parity holds (new renders workload units under `cerberus.unit_path`, set at
+  D5c; in observe mode it renders none); observe mode reports no resource as
   changed.
 - **Stop if:** any difference, any write handle, any plugin under new.
 - **Rollback:** R-C.
@@ -567,19 +569,22 @@ $NEW audit verify
 #### D5c. Config fragment and public name [item 4]
 
 Merge `$DATA/migration/config-fragment.yaml` (old `config.yaml`, `events.yaml` and `connector-config.yaml` as config
-keys) into `$OVERRIDE` by hand. The fragment carries `web.public_url` as a comment: put that origin in
+keys) into `$OVERRIDE` by hand, and set `cerberus.unit_path` to the A4 capture (O8): old's `config.yaml` has no
+PATH, so the fragment does not carry it. The fragment carries `web.public_url` as a comment: put that origin in
 `identity.allowed_origins`, the public name in the allowed hosts, and `identity.trusted_proxy: true`.
 
 ```sh
 cat $DATA/migration/config-fragment.yaml
+cat $RB/old-daemon-path
 $NEW config
 $NEW config validate
 ```
 
 - **Expect:** the resolved config shows the old values under `cerberus.*` (host monitor, build, connectors, event
-  export off), `mode: observe` still, `self_resource_id: cerberus-substrate`, and the public origin equal to the old
+  export off), `mode: observe` still, `self_resource_id: cerberus-substrate`, `unit_path` equal to
+  `$RB/old-daemon-path`, and the public origin equal to the old
   `web.public_url`.
-- **Stop if:** an unknown key, a value that differs from the old one, or a public name that is not `<public-name>`.
+- **Stop if:** an unknown key, `unit_path` unset or different from `$RB/old-daemon-path`, a value that differs from the old one, or a public name that is not `<public-name>`.
 - **Rollback:** R-D.
 
 ### D6. Offline identity and keys [items 5, 6]
@@ -730,22 +735,23 @@ $NEW register ~/.config/cerberus/cerberus-daemon.cerberus.yaml
 
 Edit `$OVERRIDE`: `self_resource_id: cerberus-daemon`.
 
-The canonical unit's `PATH` must be `$RB/old-daemon-path` too (O8). The public drop-in from `deploy.yaml` sets none,
-and the phase B drop-in's starts with `$LEGACY`'s directory, so write a private drop-in that sorts after the B one:
+New's own `PATH` on the canonical unit is `$NEW`'s directory, then `$RB/old-daemon-path`, as on the shadow unit (O8;
+workload units keep getting `cerberus.unit_path`). The public drop-in from `deploy.yaml` sets none, and the phase B
+drop-in may carry `$LEGACY`'s directory first, so write a private drop-in that sorts after the B one:
 `~/.config/systemd/user/$DAEMON_UNIT.d/zz-cerberus-substrate-path.conf`.
 
 ```text
 [Service]
-Environment=PATH=<OLD_DAEMON_PATH>
+Environment=PATH=%h/.local/libexec/cerberus-substrate:<OLD_DAEMON_PATH>
 ```
 
 ```sh
-printf '[Service]\nEnvironment=PATH=%s\n' "$(cat $RB/old-daemon-path)" > ~/.config/systemd/user/$DAEMON_UNIT.d/zz-cerberus-substrate-path.conf
+printf '[Service]\nEnvironment=PATH=%s:%s\n' "$(dirname "$NEW")" "$(cat $RB/old-daemon-path)" > ~/.config/systemd/user/$DAEMON_UNIT.d/zz-cerberus-substrate-path.conf
 fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --target linux-canonical --dry-run
 fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --target linux-canonical
 systemctl --user enable $DAEMON_UNIT
 systemctl --user show -p ExecStart -p Environment $DAEMON_UNIT
-systemctl --user show -p Environment --value $DAEMON_UNIT | tr ' ' '\n' | sed -n 's/^PATH=//p' | diff - $RB/old-daemon-path
+systemctl --user show -p Environment --value $DAEMON_UNIT | tr ' ' '\n' | sed -n 's/^PATH=//p' | diff - <(echo "$(dirname "$NEW"):$(cat $RB/old-daemon-path)")
 journalctl --user -u $DAEMON_UNIT -n 100 --no-pager
 systemctl --user disable $SHADOW_UNIT
 mv ~/.config/systemd/user/$SHADOW_UNIT $RB/
@@ -755,11 +761,11 @@ systemctl --user daemon-reload
 - **Expect:** the `jq` line lists no other resource that installs as `$DAEMON_UNIT` (the repository's
   `cerberus-daemon-service`, if registered, does: deregister its owner first, with the owner's agreement); the deploy
   backs up `cerberus.db`, writes `zz-cerberus-substrate.conf`, reloads the user manager, restarts `$DAEMON_UNIT` and
-  passes health; `ExecStart` is `$NEW serve`; the unit's `PATH` is exactly `$RB/old-daemon-path` (the `diff`
-  prints nothing; the B drop-in's `PATH` is overridden, and that drop-in stays for the rollback, O8); the log shows `self=cerberus-daemon` and
+  passes health; `ExecStart` is `$NEW serve`; the unit's `PATH` is `$NEW`'s directory followed by `$RB/old-daemon-path`
+  (the `diff` prints nothing; the B drop-in's `PATH` is overridden, and that drop-in stays for the rollback, O8); the log shows `self=cerberus-daemon` and
   `unit=com.hollis-labs.cerberus.service`; plugins and dev sessions back within 30 s.
-- **Stop if:** the self check refuses, health fails, the unit's `PATH` differs from `$RB/old-daemon-path`, or a
-  plugin or session does not come back.
+- **Stop if:** the self check refuses, health fails, the unit's `PATH` is not `$NEW`'s directory followed by
+  `$RB/old-daemon-path`, or a plugin or session does not come back.
 - **Rollback:** R-F.
 
 From here on Cerberus is upgraded by `fleet-install` (`--target linux-canonical`), never by itself, and the
