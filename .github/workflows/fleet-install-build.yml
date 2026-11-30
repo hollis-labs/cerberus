@@ -1,5 +1,5 @@
 name: fleet-install-build
-# Builds the fleet-install CLI through the shared go-app-build workflow so nobody builds it on build-1 by hand.
+# Builds the fleet-install CLI through the shared go-app-build workflow so nobody builds it on a build host by hand.
 # Artifact: fleet-install-<sha12> (linux/amd64 + darwin/arm64 tarballs, SHA256SUMS, build-info.json).
 on:
   push:
