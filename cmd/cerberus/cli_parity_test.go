@@ -262,7 +262,7 @@ func TestNoServedVerbIsPending(t *testing.T) {
 		if strings.HasSuffix(f, "_test.go") || f == "cli_pending.go" {
 			continue
 		}
-		b, err := os.ReadFile(f)
+		b, err := os.ReadFile(filepath.Clean(f))
 		if err != nil {
 			t.Fatal(err)
 		}
