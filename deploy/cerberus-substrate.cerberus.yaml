@@ -1,0 +1,46 @@
+# The transitional resource the old build supervises the Substrate port as, from phase C to
+# phase F3 (docs/substrate-port-plan.md section 7.2 C1; runbook docs/substrate-port/cutover-runbook.md).
+#
+# - Old registers this file (a copy outside any checkout, runbook C1) and only applies, starts,
+#   stops and reports on the resource. It never builds or deploys it: there is no build strategy
+#   and no `run_from: artifact`. fleet-install alone places the binary and flips the link the
+#   command names (deploy.yaml at the repository root, target linux-shadow).
+# - The unit renders as com.hollis-labs.cerberus.cerberus.cerberus-substrate.service, the unit
+#   `cerberus.self_resource_id: cerberus-substrate` expects (internal/supervise
+#   TestDeployDescriptorRendersTheSelfUnit).
+# - The owner is not `cerberus` so that registering this file never replaces a registration of
+#   the repository's own cerberus.cerberus.yaml; the resource stays in project `cerberus`, so the
+#   registry reports one warning (the resource names a project this file does not declare).
+# - No auto_start or auto_restart: old's monitor never starts new on its own; every start is a
+#   runbook step. The unit itself restarts on a crash (Restart=always, as every rendered unit).
+# - No env PATH: the unit gets the PATH of the build that applies it (runbook C1 checks it).
+# - No labels: an unlabeled target is read as production, which this is.
+kind: cerberus-project/v1
+owner: cerberus-substrate
+namespace: local
+project:
+  id: cerberus-substrate
+  name: Cerberus (Substrate port, transitional)
+  description: The Substrate port of Cerberus, run by the old build from the shadow (C) to the re-home (F3).
+resources:
+  - id: cerberus-substrate
+    name: Cerberus (Substrate port)
+    type: process
+    project: cerberus
+    connector: local
+    tags: [substrate-port, transitional]
+    config:
+      dir: "~"
+      # $NEW: the link fleet-install flips (deploy.yaml, symlinks).
+      command: ["~/.local/libexec/cerberus-substrate/cerberus", "serve"]
+      mode: os_service
+      supervisor: systemd_user
+      env:
+        SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
+        CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate
+      port: 4786
+      url: http://127.0.0.1:4786
+      health_check:
+        url: http://127.0.0.1:4786/healthz
+        interval: 30s
+        timeout: 5s

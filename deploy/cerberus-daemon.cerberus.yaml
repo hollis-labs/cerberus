@@ -1,0 +1,42 @@
+# The resource the Substrate port runs as after the re-home at phase F3
+# (docs/substrate-port-plan.md section 7.2 F3; runbook docs/substrate-port/cutover-runbook.md, F3).
+#
+# New runs on the canonical unit com.hollis-labs.cerberus.service through the fleet-install drop-in
+# (deploy.yaml, target linux-canonical). `service_name: com.hollis-labs.cerberus` makes this
+# resource install as exactly that unit, so `cerberus.self_resource_id: cerberus-daemon` matches
+# the process's own cgroup at start (internal/supervise TestDeployDescriptorRendersTheSelfUnit).
+# The override's self_resource_id and this registration change in the same step (runbook F3).
+#
+# The self-guard refuses deploy, apply, sync, reload, stop and remove on this resource through
+# new's own API, so new never renders over the canonical unit. It is upgraded by fleet-install
+# only. Registered by new at F3 from a copy outside any checkout; never registered while the old
+# build supervises (it names old's own daemon unit).
+kind: cerberus-project/v1
+owner: cerberus-daemon
+namespace: local
+project:
+  id: cerberus-daemon
+  name: Cerberus (daemon)
+  description: Cerberus itself on its canonical unit, upgraded by fleet-install only.
+resources:
+  - id: cerberus-daemon
+    name: Cerberus
+    type: process
+    project: cerberus
+    connector: local
+    tags: [daemon, self]
+    config:
+      dir: "~"
+      command: ["~/.local/libexec/cerberus-substrate/cerberus", "serve"]
+      mode: os_service
+      supervisor: systemd_user
+      service_name: com.hollis-labs.cerberus
+      env:
+        SUBSTRATE_CONFIG: ~/.config/cerberus/substrate.yaml
+        CERBERUS_DATA_DIR: ~/.local/share/cerberus-substrate
+      port: 4786
+      url: http://127.0.0.1:4786
+      health_check:
+        url: http://127.0.0.1:4786/healthz
+        interval: 30s
+        timeout: 5s
