@@ -85,6 +85,16 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus resource sync --reason":              {obsolete, "the reason of --break-glass"},
 	"cerberus resource ensure-fresh --break-glass": {obsolete, "as resource apply --break-glass; ensure-fresh passed it to the verb it chose"},
 	"cerberus resource ensure-fresh --reason":      {obsolete, "the reason of --break-glass"},
+	"cerberus pipeline run --break-glass":          {obsolete, "as resource apply --break-glass: break glass needs a person at the CLI, which no caller is under decision 0.1; the run's approval comes from the owner on the console, then --approval <id>"},
+	"cerberus pipeline run --reason":               {obsolete, "the reason of --break-glass"},
+}
+
+// pendingAllowed are the old command paths that may still answer "pending" (cli_pending.go),
+// each with why. Any other path of main.tree that is a pending stub fails
+// TestNoServedVerbIsPending: once a lane serves a verb's backend, its CLI verb must be a real
+// client.
+var pendingAllowed = map[string]string{
+	"cerberus connectors describe": "its live field needs the serving Cerberus's live-connector read, which no route serves; the definitions are served (connectors list) and `connectors exec` runs the operations",
 }
 
 // oldCommand is one line of main.tree.
@@ -210,6 +220,39 @@ func TestEveryOldVerbIsHereOrDecided(t *testing.T) {
 	sort.Strings(stale)
 	if len(stale) > 0 {
 		t.Errorf("decisions for paths or flags that are now here or were never on main; remove them:\n  %s", strings.Join(stale, "\n  "))
+	}
+}
+
+// A verb main serves is a real client here, not a pending stub, unless pendingAllowed names it;
+// an allowlist entry for a path that is no longer pending, or not in main.tree, is stale.
+func TestNoServedVerbIsPending(t *testing.T) {
+	tree := newTree(t)
+	old := map[string]bool{}
+	var stubs []string
+	for _, o := range readOldTree(t) {
+		old[o.path] = true
+		c := tree[o.path]
+		if c == nil || c.Annotations[pendingAnnotation] == "" {
+			continue
+		}
+		if why := pendingAllowed[o.path]; why == "" {
+			stubs = append(stubs, o.path)
+		}
+	}
+	sort.Strings(stubs)
+	if len(stubs) > 0 {
+		t.Errorf("verbs main serves that are still pending stubs here (make each a client of its route, or add it to pendingAllowed with a reason):\n  %s", strings.Join(stubs, "\n  "))
+	}
+	for path := range pendingAllowed {
+		if c := tree[path]; !old[path] || c == nil || c.Annotations[pendingAnnotation] == "" {
+			t.Errorf("pendingAllowed names %s, which is not a pending verb of main.tree here; remove it", path)
+		}
+	}
+	// Every path cli_pending.go adds is annotated, so the check above sees it.
+	for _, s := range pendingSpecs {
+		if c := tree["cerberus "+s.path]; !s.group && (c == nil || c.Annotations[pendingAnnotation] == "") {
+			t.Errorf("pending %s carries no %s annotation", s.path, pendingAnnotation)
+		}
 	}
 }
 

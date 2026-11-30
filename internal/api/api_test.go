@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -314,7 +315,7 @@ func TestKeyGuardRefusesApproveOnKeys(t *testing.T) {
 		reached = true
 		b, _ := io.ReadAll(r.Body)
 		_, _ = w.Write(b)
-	}))
+	}), nil)
 	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes", "/api/identity/me/keys"} {
 		for _, scopes := range []string{`["*"]`, `["cerberus.*"]`, `["cerberus.read","cerberus.approve"]`, `[" cerberus.approve "]`} {
 			reached = false
@@ -333,5 +334,53 @@ func TestKeyGuardRefusesApproveOnKeys(t *testing.T) {
 		if !reached || rec.Body.String() != body {
 			t.Errorf("POST %s with grantable scopes: reached=%v body=%q (the body must pass through unchanged)", path, reached, rec.Body.String())
 		}
+	}
+}
+
+// The key names that set the channel (cerberus-cli via cli, cerberus-mcp via mcp_stdio) are
+// reserved: a second live key with one is refused naming the live key, as is a reserved-name
+// key holding a scope beyond read, operate and admin; another name, or a reserved one no live
+// key holds, passes.
+func TestKeyGuardReservesChannelKeyNames(t *testing.T) {
+	live := []LiveKey{{ID: "k_cli1", Name: CLIKeyName}, {ID: "k_other", Name: "reader"}}
+	reached := false
+	h := KeyGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusCreated)
+	}), func(context.Context) ([]LiveKey, error) { return live, nil })
+	post := func(path, body string) *httptest.ResponseRecorder {
+		reached = false
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		return rec
+	}
+	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes", "/api/identity/me/keys"} {
+		for body, want := range map[string]string{
+			`{"name":"cerberus-cli","scopes":["cerberus.read"]}`:                        "k_cli1",
+			`{"name":" cerberus-cli ","scopes":["cerberus.read"]}`:                      "k_cli1",
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","identity.admin"]}`:       `not \"identity.admin\"`,
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","x"]}`: `not \"x\"`,
+		} {
+			rec := post(path, body)
+			if rec.Code != 409 || reached || !strings.Contains(rec.Body.String(), `"code":"key_name_reserved"`) || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("POST %s %s = %d reached=%v %s, want 409 key_name_reserved naming %s", path, body, rec.Code, reached, rec.Body.String(), want)
+			}
+		}
+		for _, body := range []string{
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","cerberus.admin"]}`,
+			`{"name":"reader","scopes":["cerberus.read"]}`,
+			`{"name":"cerberus-cli-2","scopes":["cerberus.read","identity.admin"]}`,
+		} {
+			if rec := post(path, body); !reached || rec.Code != 201 {
+				t.Errorf("POST %s %s = %d reached=%v, want it passed through", path, body, rec.Code, reached)
+			}
+		}
+	}
+	// A key list that cannot be read refuses a reserved name rather than guess.
+	broken := KeyGuard(http.NotFoundHandler(), func(context.Context) ([]LiveKey, error) { return nil, errors.New("db down") })
+	rec := httptest.NewRecorder()
+	broken.ServeHTTP(rec, httptest.NewRequest("POST", "/api/identity/keys", strings.NewReader(`{"name":"cerberus-mcp","scopes":["cerberus.read"]}`)))
+	if rec.Code != 500 {
+		t.Errorf("an unreadable key list: %d %s, want 500", rec.Code, rec.Body.String())
 	}
 }

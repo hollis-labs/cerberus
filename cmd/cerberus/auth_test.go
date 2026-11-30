@@ -279,6 +279,18 @@ func TestCLIReadsOverHTTPWithItsKeyFile(t *testing.T) {
 	if code, out := runWithStdin(t, s, "", "identity", "key", "create", "--name", "cerberus-cli", "--scope", "cerberus.read", "--out", keyFile); code != 0 {
 		t.Fatalf("key create: %d %s", code, out)
 	}
+	// The name sets the channel (CW-20261115-0066): a second live cerberus-cli key is refused,
+	// naming the live one, and a cerberus-mcp key holding more than read, operate and admin too.
+	second := filepath.Join(t.TempDir(), "second.key")
+	if code, out := runWithStdin(t, s, "", "identity", "key", "create", "--name", "cerberus-cli", "--scope", "cerberus.read", "--out", second); code == 0 || !strings.Contains(out, "a live key named cerberus-cli already exists (k_") {
+		t.Fatalf("a second cerberus-cli key: %d %s", code, out)
+	}
+	if code, out := runWithStdin(t, s, "", "identity", "key", "create", "--name", "cerberus-mcp", "--scope", "cerberus.read,identity.admin", "--out", second); code == 0 || !strings.Contains(out, `not "identity.admin"`) {
+		t.Fatalf("a cerberus-mcp key with identity.admin: %d %s", code, out)
+	}
+	if _, err := os.Stat(second); err == nil {
+		t.Fatal("a refused key create wrote its key file")
+	}
 	cmd, base, log := start(t, s)
 	defer stopServe(t, cmd, log)
 
@@ -321,6 +333,10 @@ func TestCLIReadsOverHTTPWithItsKeyFile(t *testing.T) {
 	if code != 200 || json.Unmarshal([]byte(body), &listed) != nil {
 		t.Fatalf("list keys: %d %s", code, body)
 	}
+	// The owner, signed in, cannot create a second one over HTTP either.
+	if dc, db := send("POST", "/api/identity/keys", `{"name":"cerberus-cli","scopes":["cerberus.read"]}`); dc != 409 || !strings.Contains(db, "key_name_reserved") {
+		t.Fatalf("a second cerberus-cli key over HTTP: %d %s", dc, db)
+	}
 	revoked := false
 	for _, k := range listed.Keys {
 		if k.Name == "cerberus-cli" {
@@ -332,6 +348,10 @@ func TestCLIReadsOverHTTPWithItsKeyFile(t *testing.T) {
 	}
 	if !revoked {
 		t.Fatalf("no key named cli in %s", body)
+	}
+	// Once the live one is revoked, the owner may create the name again over HTTP.
+	if cc, cb := send("POST", "/api/identity/keys", `{"name":"cerberus-cli","scopes":["cerberus.read"]}`); cc != 201 {
+		t.Fatalf("cerberus-cli after the revoke: %d %s", cc, cb)
 	}
 	if code, out := runWithStdin(t, s, "", "resource", "list"); code == 0 || !strings.Contains(out, "401") || !strings.Contains(out, keyFile) {
 		t.Fatalf("revoked key: %d %s", code, out)
