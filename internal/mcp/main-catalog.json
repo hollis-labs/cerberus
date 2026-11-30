@@ -75,6 +75,55 @@
     "open_world_hint": false
   },
   {
+    "name": "cerberus_fleet_inventory",
+    "description": "What runs on each fleet host and what it was built from. Reports (cerberus.fleet.inventory.v1) every service, container and installed binary with its VCS revision, whether the build came from a dirty tree, whether a process still runs a binary since replaced on disk (pending restart), how many commits it is behind its repository's default branch with the merged PRs it lacks, and executables that differ across hosts (drift). Use it to answer 'is PR #N live?' or 'what version of X runs where?'. Results are cached for a minute; refresh=true probes again.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "description": "Comma-separated host names; empty is every host.",
+          "type": "string"
+        },
+        "refresh": {
+          "description": "Bypass the one-minute cache.",
+          "type": "boolean"
+        },
+        "role": {
+          "description": "Only hosts with this role (hub, worker, builder, ...).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "read_only_hint": true,
+    "destructive_hint": false,
+    "idempotent_hint": true,
+    "open_world_hint": true
+  },
+  {
+    "name": "cerberus_fleet_snapshot",
+    "description": "Fleet health from stored monitor samples, without remote probes: every known host in name order (pages up to 100), roles, nullable reachability/last_seen, latest CPU percent, memory/disk bytes and load1/5/15, plus twelve five-minute last-in-bucket points over the last hour. Null is unmeasured; no interpolation. Main paths include /var/tmp. Follow next_offset until null. No agent or session data.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "read_only_hint": true,
+    "destructive_hint": false,
+    "idempotent_hint": true,
+    "open_world_hint": true
+  },
+  {
     "name": "cerberus_project_list",
     "description": "List projects and resource counts. Returns a budgeted envelope ({items,count,total,truncated,hint}).",
     "input_schema": {

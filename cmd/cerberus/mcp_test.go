@@ -17,7 +17,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// `cerberus mcp` under a read-only, empty HOME: it answers initialize and lists main's 71 tools
+// `cerberus mcp` under a read-only, empty HOME: it answers initialize and lists main's 73 tools
 // without creating anything (no data directory, database, signing key or loop); with no serving
 // Cerberus a tool call fails naming the address it tried, and nothing runs in-process.
 func TestMCPStdioCreatesNothingAndForwardsToServe(t *testing.T) {
@@ -73,8 +73,8 @@ func TestMCPStdioCreatesNothingAndForwardsToServe(t *testing.T) {
 	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	tools, _ := answer(2)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 71 {
-		t.Fatalf("tools/list: %d tools, want 71", len(tools))
+	if len(tools) != 73 {
+		t.Fatalf("tools/list: %d tools, want 73", len(tools))
 	}
 	send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cerberus_resource_list","arguments":{}}}`)
 	res, _ := answer(3)["result"].(map[string]any)

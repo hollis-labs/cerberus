@@ -20,6 +20,9 @@ const (
 	OwnerHere = ""
 	// OwnerSchedulerOff is the schedule tools: the scheduling core is ported but off.
 	OwnerSchedulerOff = "scheduler-off"
+	// OwnerFleetCarry is main's fleet tools (#123, #127), carried by the sync of 2026-11-30's
+	// carry-over items 2 and 4 (branch port/carry-fleet).
+	OwnerFleetCarry = "fleet carry-over"
 )
 
 // Scopes, as the API names them.
@@ -37,6 +40,8 @@ func ownerOf(name string) string {
 	switch {
 	case strings.HasPrefix(name, "cerberus_schedule_"):
 		return OwnerSchedulerOff
+	case name == "cerberus_fleet_inventory", name == "cerberus_fleet_snapshot":
+		return OwnerFleetCarry
 	}
 	return OwnerHere
 }

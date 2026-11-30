@@ -53,6 +53,8 @@ cerberus daemon status
 cerberus daemon stop	--override-launchd --override-supervisor
 cerberus data	
 cerberus data query	--token-file
+cerberus deploy	
+cerberus deploy record	--health --ops-id --outcome --resource --revision --task --workstream
 cerberus deregister	
 cerberus docker	
 cerberus docker destroy	--ack --context --file/-f --host/-H
@@ -60,6 +62,11 @@ cerberus docker down	--ack --context --file/-f --host/-H
 cerberus docker logs	--context --host/-H --lines
 cerberus docker ps	--context --host/-H
 cerberus docker up	--ack --context --file/-f --host/-H
+cerberus fleet	
+cerberus fleet audit	--behind-threshold --descriptor-dir --json --keep-reports --new --notify-command --state-dir
+cerberus fleet inventory	--binaries --host --issues --json --refresh --role --service
+cerberus fleet probe	--bin-dir --json --no-health --no-registry --system-units
+cerberus fleet stage-probe	--ack --host --role
 cerberus freeze	--approval --off --reason --scope
 cerberus host	--json --output/-o
 cerberus host act	--ack --approval-id --lines
@@ -110,15 +117,15 @@ cerberus registry
 cerberus registry health	
 cerberus registry list	--output/-o
 cerberus resource	
-cerberus resource apply	--ack --approval --break-glass --reason
-cerberus resource deploy	--ack --approval --break-glass --install-after-build --no-install-after-build --reason
+cerberus resource apply	--ack --approval --break-glass --ops-id --reason --task --workstream
+cerberus resource deploy	--ack --approval --break-glass --install-after-build --no-install-after-build --ops-id --reason --task --workstream
 cerberus resource doctor	
-cerberus resource ensure-fresh	--ack --approval --break-glass --force --install-after-build --no-install-after-build --reason
+cerberus resource ensure-fresh	--ack --approval --break-glass --force --install-after-build --no-install-after-build --ops-id --reason --task --workstream
 cerberus resource inspect	
 cerberus resource list	--output/-o --project
 cerberus resource logs	--approval --lines/-n --stream
 cerberus resource plan	--ack
-cerberus resource reload	--ack --approval --break-glass --reason
+cerberus resource reload	--ack --approval --break-glass --ops-id --reason --task --workstream
 cerberus resource remove	--ack --approval --break-glass --reason
 cerberus resource show	
 cerberus resource status	--output/-o
