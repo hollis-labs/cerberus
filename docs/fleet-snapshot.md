@@ -1,19 +1,19 @@
 # Fleet health snapshot
 
 `cerberus_fleet_snapshot` is a read-effect MCP tool. The same read is available
-on the daemon socket as `GET /hosts/_fleet_snapshot` and on the console API as
-`GET /api/hosts/_fleet_snapshot`. It uses the host monitor's existing SQLite
-samples and status, without SSH, Outpost or per-host network calls at read time.
-The serving runtime gates and audits operation `host.fleet_snapshot`; HTTP
-requires the same `cerberus:hosts.read` scope as the other host reads.
+on the API as `GET /api/hosts/_fleet_snapshot` (main's daemon socket served it as
+`GET /hosts/_fleet_snapshot`). It uses the host monitor's stored samples and status
+(the Telemetry store), without SSH, Outpost or per-host network calls at read time.
+The serving Cerberus records it through the gate as operation `host.fleet_snapshot`
+(in supervise mode); HTTP requires `cerberus.read`, as the other host reads.
 
 Input: `offset` (nonnegative integer, default 0), `limit` (1–100, default 100).
 The API also accepts `limit=0` as the default, for Go clients with zero values.
 Hosts are sorted by name. Follow `next_offset` until null to read every known
 host in hosts.yaml, including hosts never probed or without a usable transport.
 Each request reflects the current host file; refresh from offset 0 when that file
-changes during pagination. Monitoring must be attached to the serving daemon;
-otherwise the read returns the monitoring-unavailable error. Disabled monitoring
+changes during pagination. A Cerberus that serves no host monitor answers
+503 `hosts_unavailable`. Disabled monitoring
 still returns historical measurements and known hosts, with unknown reachability.
 
 Response schema `cerberus.fleet.snapshot.v1`:
