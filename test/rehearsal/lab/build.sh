@@ -57,6 +57,9 @@ reset_demo() {
     "$LIVE_HOME/.config/systemd/user/"*.wants/rh-native-* "$LIVE_HOME/.config/systemd/user/"*.wants/"$CONSOLE_UNIT"
   live systemctl --user daemon-reload || true
   live systemctl --user reset-failed || true
+  # import-standby leaves its sidecar read-only (files 0400, directories 0500) by design, in $DATA
+  # and in the data directories a run moved under $RH_WORK: make them removable first.
+  chmod -R u+w "$RH_WORK" "$DATA" "$LIVE_HOME/.local/share/cerberus-substrate"* 2>/dev/null || true
   rm -rf "$OLD_TREE" "$OLD_XDG" "$DATA" "$LIVE_HOME/.config/cerberus" "$LIVE_HOME/apps" "$LIVE_HOME/plugins-src" \
     "$LIVE_HOME/.local/libexec/cerberus-legacy" "$NEW_LINK_DIR" "$CLI_ON_PATH" "$LIVE_HOME/.local/state/cerberus" \
     "$LIVE_HOME/.local/share/keyrings" "$LIVE_HOME/.local/share/cerberus-substrate"*
