@@ -10,6 +10,7 @@ import (
 
 	"github.com/hollis-labs/cerberus/internal/audit"
 	"github.com/hollis-labs/cerberus/internal/config"
+	"github.com/hollis-labs/cerberus/internal/opsref"
 	"github.com/hollis-labs/cerberus/internal/plan"
 	"github.com/hollis-labs/cerberus/internal/pluginhost"
 	"github.com/hollis-labs/cerberus/internal/policy"
@@ -115,6 +116,20 @@ type Spec struct {
 	// approval is asked for, used and shown with. Nil binds an approval to
 	// the arguments alone.
 	Plan func(context.Context) (plan.Plan, error)
+	// Deploy is what a resource mutation says about the deploy it belongs to:
+	// the Ops identifiers and, for a deploy, the revision. Recorded on the
+	// intent and the outcome; it never changes what the gate decides.
+	Deploy DeployFacts
+}
+
+// DeployFacts are the deploy fields of a record (docs/ops-deploy-sink.md):
+// the Ops identifiers, each when known, the revision deployed and what its
+// health check said. They annotate the record and change nothing about the
+// operation.
+type DeployFacts struct {
+	Refs     opsref.Refs
+	Revision string
+	Health   string
 }
 
 // Call is one operation's pair of records (the old build's auditCall).
@@ -205,6 +220,9 @@ func (g *Gate) beginAudit(ctx context.Context, spec Spec) (*Call, error) {
 		Preview:                spec.Preview,
 		PluginReview:           spec.Review,
 		Enforcement:            spec.Enforcement,
+
+		OpsID: spec.Deploy.Refs.OpsID, WorkstreamID: spec.Deploy.Refs.WorkstreamID, Task: spec.Deploy.Refs.Task,
+		Revision: spec.Deploy.Revision, Health: spec.Deploy.Health,
 	}
 	var resolved target.Target
 	intent.Target, resolved = auditTarget(spec)
@@ -290,6 +308,14 @@ func effectName(spec Spec) string {
 func (c *Call) Note(text string) {
 	if c != nil {
 		c.intent.Reason = text
+	}
+}
+
+// SetHealth puts what a deploy's health check said on the outcome record. The
+// intent has already been written, so only the outcome carries it.
+func (c *Call) SetHealth(health string) {
+	if c != nil {
+		c.intent.Health = health
 	}
 }
 

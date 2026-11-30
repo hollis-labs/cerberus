@@ -24,6 +24,7 @@ import (
 	localconn "github.com/hollis-labs/cerberus/internal/connector/local"
 	"github.com/hollis-labs/cerberus/internal/domain"
 	"github.com/hollis-labs/cerberus/internal/gate"
+	"github.com/hollis-labs/cerberus/internal/opsref"
 	"github.com/hollis-labs/cerberus/internal/redact"
 	"github.com/hollis-labs/cerberus/internal/settings"
 )
@@ -64,6 +65,9 @@ type Options struct {
 	// egress), and the monitor records its restarts on and skips a frozen resource by. There is
 	// no supervise mode without one: New refuses it.
 	Gate *gate.Gate
+	// OpsMapping is cerberus.ops.map: the resource and project to Ops identifier mapping a
+	// mutation's identifiers are completed from (docs/ops-deploy-sink.md). Nil maps nothing.
+	OpsMapping func() opsref.Mapping
 	// Logger receives the lane's records; nil is slog.Default.
 	Logger *slog.Logger
 	// Systemd configures the connector's systemd backend. Runner defaults to Options.Runner and

@@ -198,6 +198,8 @@ type ConfigReport struct {
 	ProjectsListed        int      `json:"projects_listed"`
 	PipelinesListed       int      `json:"pipelines_listed"`
 	EventExportWasEnabled bool     `json:"event_export_was_enabled"`
+	// OpsEnabled is the old events.yaml ops.enabled, carried unchanged into cerberus.ops.
+	OpsEnabled bool `json:"ops_enabled"`
 	// WebPublicURL is the old web.public_url: reported, and named in the fragment as a comment
 	// with the override keys it feeds; not a cerberus key.
 	WebPublicURL string `json:"web_public_url,omitempty"`

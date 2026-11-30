@@ -9,6 +9,7 @@ import (
 	"github.com/hollis-labs/cerberus/internal/config"
 	localconn "github.com/hollis-labs/cerberus/internal/connector/local"
 	"github.com/hollis-labs/cerberus/internal/gate"
+	"github.com/hollis-labs/cerberus/internal/opsref"
 	"github.com/hollis-labs/cerberus/internal/plan"
 	contract "github.com/hollis-labs/cerberus/pkg/connector"
 )
@@ -28,6 +29,10 @@ type Request struct {
 	ConfirmedPlanHash string
 	// InstallAfterBuildOverride is the CLI's --install-after-build; nil means no override.
 	InstallAfterBuildOverride *bool
+	// Refs are the Ops identifiers the caller resolved (its flags, then its environment); the
+	// lane fills the empty ones from cerberus.ops.map. They only annotate the records and the
+	// Ops post: an older server that ignores them runs the same operation, unlinked.
+	Refs opsref.Refs
 }
 
 // Refusal is a mutation the lane refused before the gate: observe mode, a missing
@@ -66,7 +71,7 @@ func operation(verb string) (contract.Operation, bool) {
 // local connector's operation, the id and the deploy override as its arguments, the target
 // labeled from cfg, and the lane's plan function. A plan request spends no approval and no
 // confirmation.
-func (s *Service) mutationSpec(cfg *config.ConfigV2, req Request) gate.Spec {
+func (s *Service) mutationSpec(cfg *config.ConfigV2, req Request, facts gate.DeployFacts) gate.Spec {
 	op, known := operation(req.Verb)
 	args := map[string]any{localconn.InputID: req.ID}
 	if req.InstallAfterBuildOverride != nil {
@@ -76,6 +81,7 @@ func (s *Service) mutationSpec(cfg *config.ConfigV2, req Request) gate.Spec {
 		Connector: localconn.Definition().ID, Operation: req.Verb, Op: op, Known: known,
 		Config: args, Acknowledged: req.Acknowledged, Resources: gate.ConfigResourceLookup(cfg),
 		ApprovalID: req.ApprovalID, PlanOnly: req.Plan, DryRun: req.Plan, ConfirmedPlanHash: req.ConfirmedPlanHash,
+		Deploy: facts,
 	}
 	if req.Plan {
 		spec.ApprovalID, spec.ConfirmedPlanHash = "", ""

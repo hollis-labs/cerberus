@@ -132,7 +132,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 	}
 	// The verbs carry the plan's scopes: remove is admin, the rest operate, reads read.
 	for path, want := range map[string]string{
-		"/api/resources/x/reload": ScopeOperate, "/api/resources/x/remove": ScopeAdmin,
+		"/api/resources/x/reload": ScopeOperate, "/api/resources/x/remove": ScopeAdmin, "/api/deploys/record": ScopeOperate,
 		"/api/approvals/x/decide": ScopeApprove,
 		"/api/brakes/lockdown":    ScopeAdmin, "/api/brakes/lockdown/lift": ScopeAdmin, "/api/brakes/freeze": ScopeAdmin,
 		"/api/brakes/freeze/x/lift": ScopeAdmin, "/api/brakes/suspensions/x/reset": ScopeAdmin,

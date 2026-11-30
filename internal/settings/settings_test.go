@@ -186,3 +186,37 @@ func TestFleet(t *testing.T) {
 		}
 	}
 }
+
+// ops is the old events.yaml ops section, same keys: off by default, the mapping read whether or
+// not posting is on, token_file expanded, an unknown key refused naming the block.
+func TestOps(t *testing.T) {
+	s, err := Parse(nil, "/u/op")
+	if err != nil || s.Ops.Enabled || s.Ops.Map.Resources != nil {
+		t.Fatalf("unset ops = %+v, %v", s.Ops, err)
+	}
+	s, err = Parse(map[string]any{"ops": map[string]any{
+		"enabled": true, "endpoint": "http://127.0.0.1:9/mcp", "token_file": "~/ops.token", "retries": 1, "timeout": 2,
+		"map": map[string]any{
+			"resources": map[string]any{"web": map[string]any{"ops_id": "web-ops", "workstream_id": "workstream:W"}},
+			"projects":  map[string]any{"demo": map[string]any{"ops_id": "demo-ops"}},
+		},
+	}}, "/u/op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Ops.Enabled || s.Ops.Endpoint != "http://127.0.0.1:9/mcp" || s.Ops.TokenFile != "/u/op/ops.token" ||
+		s.Ops.Retries == nil || *s.Ops.Retries != 1 || s.Ops.TimeoutSeconds != 2 {
+		t.Fatalf("ops: %+v", s.Ops)
+	}
+	if got := s.Ops.Map.Lookup("web", "demo"); got.OpsID != "web-ops" || got.WorkstreamID != "workstream:W" {
+		t.Fatalf("mapping: %+v", got)
+	}
+	if got := s.Ops.Map.Lookup("other", "demo"); got.OpsID != "demo-ops" {
+		t.Fatalf("project mapping: %+v", got)
+	}
+	for _, block := range []map[string]any{{"enabeld": true}, {"map": map[string]any{"resources": map[string]any{"web": map[string]any{"opsid": "x"}}}}, {"token_file": "relative"}} {
+		if _, err := Parse(map[string]any{"ops": block}, "/u/op"); err == nil || !strings.Contains(err.Error(), "cerberus.ops") {
+			t.Errorf("%v: want an error naming cerberus.ops, got %v", block, err)
+		}
+	}
+}
