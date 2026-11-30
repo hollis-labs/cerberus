@@ -1,4 +1,4 @@
-.PHONY: lint-sql all build homebrew-install go-install uninstall test lint lint-go typecheck smoke-confirm ui-build ui-dev package-release release-beta clean
+.PHONY: runbook-check lint-sql all build homebrew-install go-install uninstall test lint lint-go typecheck smoke-confirm ui-build ui-dev package-release release-beta clean
 
 GO_PACKAGES := ./cmd/cerberus ./internal/... ./pkg/...
 GO_LINT_CACHE_DIR := /tmp/cerberus-go-build
@@ -47,6 +47,14 @@ uninstall:
 
 test:
 	go test $(GO_PACKAGES)
+
+# The cutover runbook's commands exist in the CLI they run in ($NEW: this build's tree; $LEGACY:
+# main's, cmd/cerberus/testdata/clitree/main.tree), live sqlite3 reads are read-only, and the
+# deploy descriptors render the units self identity expects (docs/substrate-port/cutover-runbook.md).
+runbook-check:
+	go test -count=1 -v -run 'TestCutoverRunbook' ./cmd/cerberus
+	go test -count=1 -v -run 'TestDeployDescriptor' ./internal/supervise
+	cd fleet-install && GOWORK=off go test -count=1 -v -run 'TestCerberusSubstrateDeployYAML' .
 
 lint: lint-go lint-sql
 

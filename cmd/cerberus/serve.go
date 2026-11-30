@@ -410,6 +410,9 @@ func startSupervision(app *module.App) (supervision, error) {
 	opsMap := cfg.Ops.Map
 	opts := supervise.Options{Mode: cfg.Mode, Resources: resources, Home: home, StateDir: dirs.Data, SelfID: cfg.SelfResourceID,
 		InstallAfterBuild: cfg.Build.InstallAfterBuild, OpsMapping: func() opsref.Mapping { return opsMap }}
+	// The PATH written into rendered units comes from cerberus.unit_path when set, not from this
+	// process's own PATH (runbook O8): the units stay the old build's, byte for byte.
+	opts.Systemd.Env.Path = cfg.UnitPath
 	// The Ops deploy sink (docs/ops-deploy-sink.md): off unless cerberus.ops.enabled, and only in
 	// supervise mode, where deploys run and the gate writes their records. It does not depend on
 	// event export.

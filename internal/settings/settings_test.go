@@ -220,3 +220,22 @@ func TestOps(t *testing.T) {
 		}
 	}
 }
+
+// unit_path: unset keeps the process's PATH; set, it is kept verbatim; a relative, ~, empty or
+// multi-line entry is refused naming the key.
+func TestUnitPath(t *testing.T) {
+	s, err := Parse(map[string]any{}, "/u/op")
+	if err != nil || s.UnitPath != "" {
+		t.Fatalf("unset: %q, %v", s.UnitPath, err)
+	}
+	const p = "/u/op/.local/bin:/usr/local/bin:/usr/bin:/bin"
+	if s, err = Parse(map[string]any{"unit_path": "  " + p + " "}, "/u/op"); err != nil || s.UnitPath != p {
+		t.Fatalf("set: %q, %v", s.UnitPath, err)
+	}
+	for _, bad := range []any{"bin:/usr/bin", "~/bin:/usr/bin", "/usr/bin::/bin", "/usr/bin:", "/usr/../bin", "/usr/bin\n/bin", 3.0} {
+		_, err := Parse(map[string]any{"unit_path": bad}, "/u/op")
+		if err == nil || !strings.Contains(err.Error(), "cerberus.unit_path") {
+			t.Errorf("unit_path %q: %v", bad, err)
+		}
+	}
+}

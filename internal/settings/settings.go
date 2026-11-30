@@ -6,6 +6,7 @@
 //	  adopt_root: "~/.cerberus"          # the old state tree files adopted in place live under
 //	  mode: observe                      # observe (read and report only) or supervise
 //	  self_resource_id: ""               # the resource this process runs as, checked at start
+//	  unit_path: ""                      # the PATH written into rendered units ("" = this process's PATH)
 //	  cli_key_file: "~/.config/cerberus/cli.key"   # the API key the cerberus CLI presents
 //	  mcp_key_file: "~/.config/cerberus/mcp.key"   # the API key `cerberus mcp` presents
 //	  host_monitor: {enabled: false, ...}  # the old config.yaml host_monitor block, same keys
@@ -25,6 +26,13 @@
 // descriptors and unit states and refuses every mutation. supervise arrives with slice 5.
 // self_resource_id names the resource the old build runs this process as (cerberus-substrate);
 // the start checks it against the process's own systemd unit.
+//
+// unit_path is the PATH the unit renderer writes into a workload unit whose resource sets none: the
+// old build wrote the PATH its daemon ran with, so a port that serves with another PATH (its own
+// directory first) would rewrite and restart every such unit on its first apply. Set to the old
+// daemon's PATH, the rendered units stay byte for byte the old ones, whatever this process's own
+// PATH is (runbook O8). Unset, the renderer uses this process's PATH, as before. A colon-separated
+// list of absolute directories; ~ is not expanded (a unit cannot carry it).
 //
 // host_monitor, scheduler and event_export run only in supervise mode, and only when enabled.
 // The scheduler and event export are off by default (plan section 4.2); scheduler.allow_existing
@@ -104,6 +112,9 @@ type Settings struct {
 	Mode Mode
 	// SelfResourceID is empty unless set.
 	SelfResourceID string
+	// UnitPath is the PATH rendered units get when their resource sets none; empty keeps this
+	// process's PATH.
+	UnitPath string
 	// CLIKeyFile is absolute.
 	CLIKeyFile string
 	// MCPKeyFile is absolute.
@@ -183,7 +194,7 @@ func Parse(raw any, home string) (Settings, error) {
 		}
 		block = m
 	}
-	known := map[string]bool{"install_root": true, "adopt_root": true, "mode": true, "self_resource_id": true, "cli_key_file": true, "mcp_key_file": true,
+	known := map[string]bool{"install_root": true, "adopt_root": true, "mode": true, "self_resource_id": true, "unit_path": true, "cli_key_file": true, "mcp_key_file": true,
 		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true, "fleet": true, "ops": true}
 	var unknown []string
 	for k := range block {
@@ -216,6 +227,9 @@ func Parse(raw any, home string) (Settings, error) {
 		return s, fmt.Errorf("%s.mode must be observe or supervise, got %q", Key, mode)
 	}
 	if s.SelfResourceID, err = str(block, "self_resource_id"); err != nil {
+		return s, err
+	}
+	if s.UnitPath, err = unitPath(block); err != nil {
 		return s, err
 	}
 	if s.CLIKeyFile, err = path(block, "cli_key_file", DefaultCLIKeyFile, home); err != nil {
@@ -336,6 +350,23 @@ func strict(v any, name string, dst any) error {
 		return fmt.Errorf("%s.%s: %w", Key, name, err)
 	}
 	return nil
+}
+
+// unitPath reads unit_path: "" when unset, else a colon-separated list of absolute directories.
+func unitPath(block map[string]any) (string, error) {
+	v, err := str(block, "unit_path")
+	if err != nil || v == "" {
+		return v, err
+	}
+	if strings.ContainsAny(v, "\n\r\x00") {
+		return "", fmt.Errorf("%s.unit_path must be one line", Key)
+	}
+	for i, entry := range strings.Split(v, ":") {
+		if entry == "" || !filepath.IsAbs(entry) || filepath.Clean(entry) != strings.TrimSuffix(entry, "/") && entry != "/" {
+			return "", fmt.Errorf("%s.unit_path: entry %d %q must be an absolute directory (a colon-separated list, no ~, no empty entry)", Key, i+1, entry)
+		}
+	}
+	return v, nil
 }
 
 // str reads block[key] as a trimmed string, "" when unset.
