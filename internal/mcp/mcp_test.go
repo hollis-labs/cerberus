@@ -118,7 +118,7 @@ func normalize(t *testing.T, v any) any {
 // The tool catalog served over MCP is main's, tool for tool: the same names in the same
 // order, descriptions, input schemas (approval_id included) and hints, from a server that
 // announces itself as main's did (cerberus 0.1.0). main-catalog.json is the dump of main's
-// AllTools(nil) at f3f8181. The output lists what is served and what is pending, by slice.
+// AllTools(nil) at 18028ba. The output lists what is served and what is pending, by slice.
 func TestServedCatalogIsMain(t *testing.T) {
 	app := mcpApp(t)
 	if err := cmcp.Register(app, none{}); err != nil {
@@ -139,8 +139,8 @@ func TestServedCatalogIsMain(t *testing.T) {
 		}
 		got = append(got, tool)
 	}
-	if len(got) != len(want) || len(want) != 71 {
-		t.Fatalf("served %d tools, main's catalog has %d (want 71)", len(got), len(want))
+	if len(got) != len(want) || len(want) != 73 {
+		t.Fatalf("served %d tools, main's catalog has %d (want 73)", len(got), len(want))
 	}
 	byName := map[string]*mcpsdk.Tool{}
 	for _, g := range got {
@@ -175,9 +175,10 @@ func TestServedCatalogIsMain(t *testing.T) {
 	t.Logf("served: %d", served)
 	t.Logf("scheduler off (answer that cerberus.scheduler.enabled is false): %d", len(off))
 	t.Logf("dropped beside the tools: the host events SSE stream (Accept: text/event-stream on /hosts/_events); no caller in inventory-clients.md, and cerberus_host_events is served")
-	// Every tool is served but the scheduler's: slice 8b served the last pending ones.
-	if served != 58 || len(off) != 13 || len(pending) != 0 {
-		t.Fatalf("served %d (want 58), scheduler-off %d (want 13), pending %v", served, len(off), pending)
+	// Every tool is served but the scheduler's: slice 8b served the last pending ones, and the
+	// fleet carry-over main's two fleet tools (#123, #127).
+	if served != 60 || len(off) != 13 || len(pending) != 0 {
+		t.Fatalf("served %d (want 60), scheduler-off %d (want 13), pending %v", served, len(off), pending)
 	}
 	if out, isErr := call(t, cs, "cerberus_schedule_list", map[string]any{}); !isErr || !strings.Contains(out, "scheduler is off") {
 		t.Fatalf("scheduler tool: %q %v", out, isErr)

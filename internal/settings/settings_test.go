@@ -168,3 +168,21 @@ func TestBuildInstallAfterBuild(t *testing.T) {
 		}
 	}
 }
+
+// The fleet block maps main's CERBERUS_FLEET_REPO_ROOTS and CERBERUS_FLEET_BIN_DIRS, with their
+// defaults; an empty list is none, and a relative or empty entry is refused naming the key.
+func TestFleet(t *testing.T) {
+	s, err := Parse(nil, "/u/op")
+	if err != nil || strings.Join(s.Fleet.RepoRoots, ":") != "/u/op/dev" || strings.Join(s.Fleet.BinDirs, ":") != "/u/op/.local/bin" {
+		t.Fatalf("defaults: %+v %v", s.Fleet, err)
+	}
+	s, err = Parse(map[string]any{"fleet": map[string]any{"repo_roots": []any{"~/src", "/srv/git/"}, "bin_dirs": []any{}}}, "/u/op")
+	if err != nil || strings.Join(s.Fleet.RepoRoots, ":") != "/u/op/src:/srv/git" || s.Fleet.BinDirs == nil || len(s.Fleet.BinDirs) != 0 {
+		t.Fatalf("set: %+v %v", s.Fleet, err)
+	}
+	for _, block := range []map[string]any{{"repo_roots": []any{"rel"}}, {"bin_dirs": []any{" "}}, {"repo_root": []any{"/x"}}, {"bin_dirs": "/x"}} {
+		if _, err := Parse(map[string]any{"fleet": block}, "/u/op"); err == nil || !strings.Contains(err.Error(), "cerberus.fleet") {
+			t.Errorf("fleet %v: want an error naming cerberus.fleet, got %v", block, err)
+		}
+	}
+}

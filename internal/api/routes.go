@@ -97,6 +97,9 @@ type Options struct {
 	// HostWriter changes hosts.yaml and reads its history (supervise mode; nil answers the host
 	// and component writes 409 observe_mode).
 	HostWriter *hostmon.Writer
+	// Fleet answers the fleet inventory and stages the fleet probe (staging in supervise mode
+	// only); nil answers the inventory 503 fleet_unavailable.
+	Fleet *hostmon.Fleet
 	// Projects lists the registry's projects, read fresh; nil serves an empty list.
 	Projects func() ([]config.ProjectDef, error)
 	// Home is the home directory install layouts derive from (log paths).
@@ -201,6 +204,7 @@ func (a *API) table() []Route {
 		Route{http.MethodGet, "/api/hosts/_status", ScopeRead, a.hostStatusAll},
 		Route{http.MethodGet, "/api/hosts/_monitor", ScopeRead, a.hostMonitor},
 		Route{http.MethodGet, "/api/hosts/_events", ScopeRead, a.hostEvents},
+		Route{http.MethodGet, "/api/hosts/_fleet_snapshot", ScopeRead, a.fleetSnapshot},
 		Route{http.MethodPost, "/api/hosts/capacity", ScopeRead, a.hostCapacity},
 		Route{http.MethodGet, "/api/portfolio/health", ScopeRead, a.portfolioHealth},
 		Route{http.MethodGet, "/api/hosts/{name}", ScopeRead, a.hostGet},
@@ -214,6 +218,7 @@ func (a *API) table() []Route {
 	rs = append(rs, a.hostWriteRoutes()...)
 	rs = append(rs, a.pipelineRoutes()...)
 	rs = append(rs, a.hostActionRoutes()...)
+	rs = append(rs, a.fleetRoutes()...)
 	rs = append(rs,
 		// Approvals (the old socket's /approvals routes): anyone who may read sees them; only the
 		// owner signed in to the console decides, revokes or acknowledges one (decision 0.1).

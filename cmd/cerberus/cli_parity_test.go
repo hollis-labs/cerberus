@@ -31,6 +31,12 @@ const (
 	ownerLegacy  = "slice 12; $LEGACY until F"
 	obsolete     = "obsolete"
 	replaced     = "replaced"
+
+	// In-flight carry-over work from the sync of 2026-11-30 (plan section 10;
+	// docs/conversion-notes.md, Gaps). main.tree is regenerated from main at 18028ba, so it lists
+	// main's verbs that a parallel branch is porting. Each decision below is owned by that branch
+	// and is removed by it when its verbs land (the stale check then insists).
+	ownerOpsDeploy = "Ops deploy carry-over (branch port/carry-ops-deploy, in flight)"
 )
 
 type parityDecision struct{ owner, reason string }
@@ -85,6 +91,22 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus resource sync --reason":              {obsolete, "the reason of --break-glass"},
 	"cerberus resource ensure-fresh --break-glass": {obsolete, "as resource apply --break-glass; ensure-fresh passed it to the verb it chose"},
 	"cerberus resource ensure-fresh --reason":      {obsolete, "the reason of --break-glass"},
+
+	// Main's Ops deploy sink (#129; sync-carryover item 6): `deploy record` and the Ops reference
+	// flags on the four deploy-shaped resource verbs. The branch that ports them removes these.
+	"cerberus deploy":                             {ownerOpsDeploy, "`deploy record` writes a deploy outcome to the audit trail and Ops; ported with the Ops deploy sink"},
+	"cerberus resource deploy --ops-id":           {ownerOpsDeploy, "the Ops reference flags (addOpsFlags on main) arrive with the Ops deploy sink"},
+	"cerberus resource deploy --workstream":       {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource deploy --task":             {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource apply --ops-id":            {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource apply --workstream":        {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource apply --task":              {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource reload --ops-id":           {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource reload --workstream":       {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource reload --task":             {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource ensure-fresh --ops-id":     {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource ensure-fresh --workstream": {ownerOpsDeploy, "as resource deploy --ops-id"},
+	"cerberus resource ensure-fresh --task":       {ownerOpsDeploy, "as resource deploy --ops-id"},
 }
 
 // oldCommand is one line of main.tree.

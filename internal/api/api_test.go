@@ -120,6 +120,11 @@ func TestEveryRouteHasAScope(t *testing.T) {
 			t.Errorf("%s %s: scope %q known=%v, want %q", rt.Method, concrete, got, known, rt.Scope)
 		}
 	}
+	for path, want := range map[string]string{"/api/fleet/inventory": ScopeRead, "/api/hosts/_fleet_snapshot": ScopeRead} {
+		if got, _ := table.ForRoute(http.MethodGet, path); got != want {
+			t.Errorf("GET %s: scope %q, want %q", path, got, want)
+		}
+	}
 	for _, p := range [][2]string{{"GET", "/api/admin"}, {"DELETE", "/api/resources/x/status"}, {"PUT", "/api/hosts"}} {
 		if _, known := table.ForRoute(p[0], p[1]); known {
 			t.Errorf("%s %s is mapped but not declared", p[0], p[1])
@@ -131,6 +136,7 @@ func TestEveryRouteHasAScope(t *testing.T) {
 		"/api/approvals/x/decide": ScopeApprove,
 		"/api/brakes/lockdown":    ScopeAdmin, "/api/brakes/lockdown/lift": ScopeAdmin, "/api/brakes/freeze": ScopeAdmin,
 		"/api/brakes/freeze/x/lift": ScopeAdmin, "/api/brakes/suspensions/x/reset": ScopeAdmin,
+		"/api/fleet/stage-probe": ScopeAdmin,
 	} {
 		if got, _ := table.ForRoute(http.MethodPost, path); got != want {
 			t.Errorf("POST %s: scope %q, want %q", path, got, want)

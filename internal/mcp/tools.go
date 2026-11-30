@@ -20,6 +20,8 @@ const (
 	OwnerHere = ""
 	// OwnerSchedulerOff is the schedule tools: the scheduling core is ported but off.
 	OwnerSchedulerOff = "scheduler-off"
+	// OwnerUnassigned is a catalog tool with no handler and no owner.
+	OwnerUnassigned = "unassigned"
 )
 
 // Scopes, as the API names them.

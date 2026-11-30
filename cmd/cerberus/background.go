@@ -103,6 +103,9 @@ type hostParts struct {
 	writer *hostmon.Writer
 	// actions runs the Outpost host actions (supervise mode, through the gate).
 	actions *hostmon.Actions
+	// fleet answers the fleet inventory (both modes) and stages the probe (supervise mode,
+	// through the gate).
+	fleet *hostmon.Fleet
 }
 
 // buildHostParts builds the prober over hosts.yaml and the state file (hostsPaths), the sample
@@ -143,6 +146,18 @@ func buildHostParts(app *module.App, g *gate.Gate, st settings.Settings, dirs da
 	p.writer = &hostmon.Writer{HostsPath: hostsYAML, Gate: g, Prober: prober, Logger: logger, Resources: lookup}
 	if g != nil {
 		p.actions = &hostmon.Actions{Prober: prober, Gate: g, Resources: lookup}
+	}
+	p.fleet = &hostmon.Fleet{Prober: prober, Gate: g, Resources: lookup, RepoRoots: st.Fleet.RepoRoots, LocalBinDirs: st.Fleet.BinDirs,
+		Declared: func() []config.ResourceDef {
+			resolved, rerr := reg.Resolve()
+			if rerr != nil {
+				return nil
+			}
+			return resolved.Config.Resources
+		}}
+	if g != nil {
+		// The local probe's digest cache, in the data directory; observe mode writes nothing.
+		p.fleet.HashCachePath = filepath.Join(dirs.Data, "cache", "fleet-probe-hashes.json")
 	}
 	return p, nil
 }
