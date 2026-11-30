@@ -176,15 +176,19 @@ func TestPluginToolsNotExposedAreNotServed(t *testing.T) {
 // for them. A name the catalog holds and a definition declaring a host argument are refused.
 func TestPluginToolsExposedAreServedAsMain(t *testing.T) {
 	lane := newPluginLane(true, "list_things", "delete_thing", "legacy", "health", "clash", "missing")
-	app, syncer := pluginApp(t, lane)
+	app, _ := pluginApp(t, lane)
+	// A plugin whose id is a catalog tool's prefix (a plugin "resource" exposing "list") would
+	// shadow it; demo's health stands in for one here.
+	reserved := cmcp.ReservedToolNames()
+	reserved["cerberus_demo_health"] = true
 	var logged []string
-	syncer, err := cmcp.NewPluginToolSync(app, lane, cmcp.ReservedToolNames(), func(f string, a ...any) {
+	syncer, err := cmcp.NewPluginToolSync(app, lane, reserved, func(f string, a ...any) {
 		logged = append(logged, f)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := cmcp.PluginTools(context.Background(), app, lane, cmcp.ReservedToolNames())
+	set, err := cmcp.PluginTools(context.Background(), app, lane, reserved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +447,7 @@ func TestPluginToolsOnTheAdminLane(t *testing.T) {
 		Admin: target.Admin{Default: target.AdminSelf}}
 	svc, err := admin.New(admin.Options{
 		Gate: w.Gate, Paths: admin.Paths{AdoptRoot: root, ConfigDir: filepath.Join(dir, "config")},
-		Keyring: memKeyring{"cerberus/echo/token": token}, HostVersion: "test", Stderr: &bytes.Buffer{},
+		Keyring: memKeyring{"echo/token": token}, HostVersion: "test", Stderr: &bytes.Buffer{},
 		ConnectorConfig: pluginhost.ConnectorConfig{Path: "cerberus.connectors", Entries: map[string]pluginhost.PluginSettings{
 			"echo":  {MCP: pluginhost.MCPSettings{Expose: []string{"echo", "provision"}}},
 			"quiet": {MCP: pluginhost.MCPSettings{Expose: []string{}}},
