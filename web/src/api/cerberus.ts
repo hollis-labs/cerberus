@@ -116,9 +116,9 @@ export const cerberus = {
   restoreConfigBackup: (backupPath: string) =>
     gated<ConfigRestoreResponse>("config/backups/restore", { backup_path: backupPath }),
 
-  // cerberus.approve: the owner's console session only (decision 0.1: no passkey). Never an API
-  // key or a local-trust caller.
-  decideApproval: (aid: string, body: { approve: boolean; typed: string; reason: string }) =>
+  // cerberus.approve: any principal holding the grant (a signed-in user or a key). The decide body
+  // is the server's ApprovalDecisionArgs, {approve, reason}.
+  decideApproval: (aid: string, body: { approve: boolean; reason: string }) =>
     request<ApprovalInfo>(`approvals/${id(aid)}/decide`, "POST", body),
   revokeApproval: (aid: string, reason: string) =>
     request<ApprovalInfo>(`approvals/${id(aid)}/revoke`, "POST", { reason }),

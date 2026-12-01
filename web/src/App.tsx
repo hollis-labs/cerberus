@@ -49,9 +49,9 @@ const icons = {
   "log-out": LogOut,
 }
 
-// Scopes an access key may be given (docs/substrate-port/console-api-contract.md). cerberus.approve
-// is left out on purpose: the server refuses it on any key.
-const KEY_SCOPES = ["cerberus.read", "cerberus.operate", "cerberus.admin"]
+// Scopes an access key may be given (docs/substrate-port/console-api-contract.md). Authority is the
+// grant: cerberus.approve lets the key decide (approve, deny, revoke) approvals on any surface.
+const KEY_SCOPES = ["cerberus.read", "cerberus.operate", "cerberus.admin", "cerberus.approve"]
 
 const pages: Record<string, PageComponent> = {
   overview: () => <OverviewPage />,
