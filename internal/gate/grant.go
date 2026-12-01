@@ -9,71 +9,82 @@ import (
 	"strings"
 	"time"
 
+	libauth "github.com/hollis-labs/libs/security/auth"
+
 	"github.com/hollis-labs/cerberus/internal/approval"
+	"github.com/hollis-labs/cerberus/internal/audit"
 )
 
-// Out-of-band verification by the owner's console session (decision 0.1).
+// Grant-based authority.
 //
-// The old build verified an out-of-band decision with a passkey: the
-// decision carried a WebAuthn assertion over the approval, the broker's
-// presence verifier (approval.PresenceVerifier, backed by the passkey
-// service) checked it when the decision was made, and checked it again when
-// the approval was used, because the store's file can be edited in between.
+// Deciding an approval, and the extra approval step of an owner operation, is authorized by a
+// scope: ApproveScope (cerberus.approve), held by any principal the operator granted it to, on
+// any surface. The principal's kind (human, agent) is a policy label and never decides this.
 //
-// Passkeys are dropped. In their place an out-of-band decision is verified
-// when the decider is the owner signed in to the console: the HTTP layer,
-// which authenticated the request, tells the gate so with an OwnerSession
-// (ConsolePerson set from api.IsConsolePerson, and the session's id). Only
-// then does DecideAs put the owner-session proof on the decision, in the
-// field the passkey's key fingerprint used (approval.Decision.KeyFingerprint,
-// so the approval event file format is unchanged): the fixed marker
-// "owner-session:" and a digest of the session id, never the id itself.
-// OwnerSessionVerifier accepts exactly those proofs, on a human's approve
-// made over the web console.
+// An out-of-band approve is verified when it is made and again every time it is used, because
+// the store's file can be edited in between. DecideAs puts the grant proof on the decision, in
+// the field the old build's passkey fingerprint used (approval.Decision.KeyFingerprint, so the
+// event file format is unchanged): the fixed marker "grant:" and a digest of the decider's
+// stable identity (its user id or key id, audit.Principal.Subject), never the identity itself.
+// Its Assertion carries a seal: the time it was made, the scope it was made under, and an HMAC
+// over the approval id, the action's digests, the verdict, the marker, the decider's identity,
+// the scope and that time, under the audit digest key (@archie's ruling (b)). A process that can
+// write the approvals store but cannot read the key cannot forge one. The owner's own account
+// can read the key, so a same-user process still could: that residual risk is recorded in
+// docs/conversion-notes.md.
 //
-// Consume re-runs the same verifier over the decision as recorded, so no
-// fresh proof is asked for when the approval is used: the approval is
-// consumable because its recorded decision carries the owner-session
-// verification. The decision's Assertion carries a seal: the time it was
-// made and an HMAC over the approval id, the action's digests, the verdict,
-// the marker and that time, under the audit digest key (@archie's ruling (b)).
-// A process that can write the approvals store but cannot read the key cannot
-// forge one. The owner's own account can read the key, so a same-user process
-// still could: that residual risk is recorded in docs/conversion-notes.md.
+// Decisions made before this (decision 0.1, the owner's console session) carry the marker
+// "owner-session:" and a version 1 seal; GrantVerifier keeps accepting them exactly as before,
+// so approvals decided or pending across the upgrade stay consumable and verifiable.
 
-// OwnerSession is what the HTTP layer knows about the person deciding: that
-// it authenticated them as the owner signed in to the console, and that
-// session's id. The zero value is "not the owner's console session".
-type OwnerSession struct {
-	// ConsolePerson is api.IsConsolePerson for the request's principal.
-	ConsolePerson bool
-	// SessionID is the console session's id. It is digested before it is
-	// recorded.
-	SessionID string
+// ApproveScope is the scope that decides an approval (api.ScopeApprove).
+const ApproveScope = "cerberus.approve"
+
+// grantPrefix is the marker a grant proof starts with; ownerSessionPrefix is the decision 0.1
+// marker, still verified.
+const (
+	grantPrefix        = "grant:"
+	ownerSessionPrefix = "owner-session:"
+)
+
+// proofDigestLen is the hex length of the digest a proof carries.
+const proofDigestLen = 16
+
+// HoldsScope reports whether p holds scope, by libauth's matching ("*", "<app>.*" or exact).
+// A self-reported principal holds nothing: only a caller the HTTP layer authenticated carries
+// grants.
+func HoldsScope(p audit.Principal, scope string) bool {
+	return !p.SelfReported && libauth.Principal{Scopes: p.Scopes}.HasScope(scope)
 }
 
-// ownerSessionPrefix is the marker an owner-session proof starts with.
-const ownerSessionPrefix = "owner-session:"
-
-// ownerSessionDigestLen is the hex length of the session digest a proof
-// carries.
-const ownerSessionDigestLen = 16
-
-// proof is the owner-session proof for this decider, or "" for anyone the
-// HTTP layer did not establish as the owner's console session.
-func (o OwnerSession) proof() string {
-	if !o.ConsolePerson || strings.TrimSpace(o.SessionID) == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(o.SessionID))
-	return ownerSessionPrefix + hex.EncodeToString(sum[:])[:ownerSessionDigestLen]
+// CanApprove reports whether p may decide an approval: it holds ApproveScope and has a stable
+// identity the decision can be recorded and sealed under.
+func CanApprove(p audit.Principal) bool {
+	return identityOf(p) != "" && HoldsScope(p, ApproveScope)
 }
 
-// validOwnerSessionProof reports a proof DecideAs could have made: the
-// marker and a session digest, nothing else.
-func validOwnerSessionProof(p string) bool {
-	digest, ok := strings.CutPrefix(p, ownerSessionPrefix)
-	if !ok || len(digest) != ownerSessionDigestLen {
+// identityOf is p's stable identity: the user id or key id the HTTP layer authenticated
+// ("user:<id>", "key:<id>"), or "" when it has none (automation, an unauthenticated caller).
+func identityOf(p audit.Principal) string { return strings.TrimSpace(p.Subject) }
+
+// SameIdentity reports whether a and b are the same known identity: the same user (a console
+// session or a token minted from it) or the same API key. Two unknown identities are not the
+// same.
+func SameIdentity(a, b audit.Principal) bool {
+	ia := identityOf(a)
+	return ia != "" && ia == identityOf(b)
+}
+
+// GrantProof is the grant proof for a decider with this identity.
+func GrantProof(identity string) string {
+	sum := sha256.Sum256([]byte(identity))
+	return grantPrefix + hex.EncodeToString(sum[:])[:proofDigestLen]
+}
+
+// validProof reports a proof with this marker and a digest, nothing else.
+func validProof(p, prefix string) bool {
+	digest, ok := strings.CutPrefix(p, prefix)
+	if !ok || len(digest) != proofDigestLen {
 		return false
 	}
 	for _, r := range digest {
@@ -84,7 +95,16 @@ func validOwnerSessionProof(p string) bool {
 	return true
 }
 
-// Keyer is the keyed digest the owner-session seal is made with: the audit chain's digest key
+// validOwnerSessionProof reports a decision 0.1 proof: the marker and a session digest.
+func validOwnerSessionProof(p string) bool { return validProof(p, ownerSessionPrefix) }
+
+// SealedProof reports whether p is a proof GrantVerifier checks the seal of (grant or owner
+// session), as opposed to a legacy decision made before either.
+func SealedProof(p string) bool {
+	return strings.HasPrefix(p, grantPrefix) || strings.HasPrefix(p, ownerSessionPrefix)
+}
+
+// Keyer is the keyed digest the seal is made with: the audit chain's digest key
 // (audit.Digester, audit/.digest_key in the data dir, 0600).
 type Keyer interface {
 	Digest(v any) string
@@ -94,19 +114,17 @@ type Keyer interface {
 // store stamps the decision just after the seal is made.
 const sealSkew = 2 * time.Minute
 
-// seal is an owner-session decision's Assertion: when it was made, and an HMAC over the whole
-// decision under the audit digest key (@archie's ruling (b) on decision 0.1). A process that
-// cannot read the key cannot make one; a process that can read it, the owner's own account,
-// still can. That residual risk is recorded in docs/conversion-notes.md.
+// seal is a sealed decision's Assertion: the version, when it was made, the scope it was made
+// under (version 2), and the HMAC.
 type seal struct {
-	V   int    `json:"v"`
-	At  int64  `json:"t"`
-	MAC string `json:"mac"`
+	V     int    `json:"v"`
+	At    int64  `json:"t"`
+	Scope string `json:"scope,omitempty"`
+	MAC   string `json:"mac"`
 }
 
-// sealInput is what the HMAC covers: the approval, the action it binds to, the verdict, the
-// owner-session marker and the time.
-type sealInput struct {
+// sealInputV1 is what a version 1 (owner-session) seal's HMAC covers.
+type sealInputV1 struct {
 	ApprovalID string `json:"approval_id"`
 	ArgsDigest string `json:"args_digest"`
 	PlanHash   string `json:"plan_hash"`
@@ -115,48 +133,118 @@ type sealInput struct {
 	At         int64  `json:"at"`
 }
 
-// OwnerSessionVerifier is the broker's approval.PresenceVerifier: an
-// out-of-band decision verifies when it is a human's approve, made over the
-// web console, carrying the owner-session proof and a seal that verifies
-// under Key. Anything else — a key or token caller, an agent, a self-reported
-// web claim, an old passkey decision, a forged or unsealed decision, or no key
-// at all — is approval.ErrNoPresence.
-type OwnerSessionVerifier struct {
+// sealInputV2 is what a version 2 (grant) seal's HMAC covers: version 1's fields, the decider's
+// identity and the scope the decision was made under.
+type sealInputV2 struct {
+	V          int    `json:"v"`
+	ApprovalID string `json:"approval_id"`
+	ArgsDigest string `json:"args_digest"`
+	PlanHash   string `json:"plan_hash"`
+	Approve    bool   `json:"approve"`
+	Marker     string `json:"marker"`
+	Decider    string `json:"decider"`
+	Scope      string `json:"scope"`
+	At         int64  `json:"at"`
+}
+
+// GrantVerifier is the broker's approval.PresenceVerifier. An out-of-band decision verifies
+// when it is an approve carrying either
+//   - a grant proof of its decider's identity (By.Subject), made by a principal holding
+//     ApproveScope, with a version 2 seal that verifies under Key; or
+//   - a decision 0.1 owner-session proof, made by a human over the web console, with a
+//     version 1 seal that verifies under Key.
+//
+// Anything else (no proof, an old passkey decision, a forged, edited or unsealed decision, or
+// no key at all) is approval.ErrNoPresence.
+type GrantVerifier struct {
 	Key Keyer
 }
 
-// Seal is the Assertion DecideAs puts on an owner-session approve of a, made at.
-func (v OwnerSessionVerifier) Seal(a approval.Approval, marker string, at time.Time) []byte {
-	if v.Key == nil || marker == "" {
+// OwnerSessionVerifier is GrantVerifier's name before grant-based authority.
+type OwnerSessionVerifier = GrantVerifier
+
+// Seal is the Assertion DecideAs puts on an approve d of a made at: version 2, over d's grant
+// proof and decider. It is nil without a key or a grant proof.
+func (v GrantVerifier) Seal(a approval.Approval, d approval.Decision, at time.Time) []byte {
+	if v.Key == nil || !validProof(d.KeyFingerprint, grantPrefix) {
 		return nil
 	}
-	raw, _ := json.Marshal(seal{V: 1, At: at.UTC().UnixNano(), MAC: v.mac(a, true, marker, at.UTC().UnixNano())})
+	t := at.UTC().UnixNano()
+	raw, _ := json.Marshal(seal{V: 2, At: t, Scope: ApproveScope, MAC: v.macV2(a, d, ApproveScope, t)})
 	return raw
 }
 
-func (v OwnerSessionVerifier) mac(a approval.Approval, approve bool, marker string, at int64) string {
-	return v.Key.Digest(sealInput{ApprovalID: a.ID, ArgsDigest: a.ArgsDigest, PlanHash: a.PlanHash, Approve: approve, Marker: marker, At: at})
+// SealOwnerSession is a version 1 seal, as decision 0.1's DecideAs made: what a decision
+// recorded before the upgrade carries. Tests use it to make one.
+func (v GrantVerifier) SealOwnerSession(a approval.Approval, marker string, at time.Time) []byte {
+	if v.Key == nil || marker == "" {
+		return nil
+	}
+	t := at.UTC().UnixNano()
+	raw, _ := json.Marshal(seal{V: 1, At: t, MAC: v.macV1(a, true, marker, t)})
+	return raw
+}
+
+// OwnerSessionProof is the decision 0.1 proof for a console session id. Tests use it to make a
+// decision as recorded before the upgrade.
+func OwnerSessionProof(sessionID string) string {
+	sum := sha256.Sum256([]byte(sessionID))
+	return ownerSessionPrefix + hex.EncodeToString(sum[:])[:proofDigestLen]
+}
+
+func (v GrantVerifier) macV1(a approval.Approval, approve bool, marker string, at int64) string {
+	return v.Key.Digest(sealInputV1{ApprovalID: a.ID, ArgsDigest: a.ArgsDigest, PlanHash: a.PlanHash, Approve: approve, Marker: marker, At: at})
+}
+
+func (v GrantVerifier) macV2(a approval.Approval, d approval.Decision, scope string, at int64) string {
+	return v.Key.Digest(sealInputV2{V: 2, ApprovalID: a.ID, ArgsDigest: a.ArgsDigest, PlanHash: a.PlanHash, Approve: d.Approve,
+		Marker: d.KeyFingerprint, Decider: identityOf(d.By), Scope: scope, At: at})
 }
 
 // Verify implements approval.PresenceVerifier.
-func (v OwnerSessionVerifier) Verify(a approval.Approval, d approval.Decision) error {
-	if !d.Approve || d.By.Kind != string(PrincipalHuman) || d.By.Via != ViaWeb || !validOwnerSessionProof(d.KeyFingerprint) {
+func (v GrantVerifier) Verify(a approval.Approval, d approval.Decision) error {
+	if !d.Approve {
+		return approval.ErrNoPresence
+	}
+	switch {
+	case strings.HasPrefix(d.KeyFingerprint, grantPrefix):
+		if !CanApprove(d.By) || d.KeyFingerprint != GrantProof(identityOf(d.By)) {
+			return approval.ErrNoPresence
+		}
+	case strings.HasPrefix(d.KeyFingerprint, ownerSessionPrefix):
+		if d.By.Kind != string(PrincipalHuman) || d.By.Via != ViaWeb || !validOwnerSessionProof(d.KeyFingerprint) {
+			return approval.ErrNoPresence
+		}
+	default:
 		return approval.ErrNoPresence
 	}
 	return v.checkSeal(a, d)
 }
 
-// checkSeal verifies d's seal: present, made with the key, over this approval and verdict,
-// and made when the decision was recorded (when it has been).
-func (v OwnerSessionVerifier) checkSeal(a approval.Approval, d approval.Decision) error {
+// checkSeal verifies d's seal for its proof's version: present, made with the key, over this
+// approval, verdict and (version 2) decider and scope, and made when the decision was recorded
+// (when it has been).
+func (v GrantVerifier) checkSeal(a approval.Approval, d approval.Decision) error {
 	if v.Key == nil {
 		return approval.ErrNoPresence
 	}
 	var sl seal
-	if err := json.Unmarshal(d.Assertion, &sl); err != nil || sl.V != 1 || sl.MAC == "" {
+	if err := json.Unmarshal(d.Assertion, &sl); err != nil || sl.MAC == "" {
 		return approval.ErrNoPresence
 	}
-	if !hmac.Equal([]byte(sl.MAC), []byte(v.mac(a, d.Approve, d.KeyFingerprint, sl.At))) {
+	var want string
+	switch {
+	case sl.V == 2 && strings.HasPrefix(d.KeyFingerprint, grantPrefix):
+		if sl.Scope != ApproveScope {
+			return approval.ErrNoPresence
+		}
+		want = v.macV2(a, d, sl.Scope, sl.At)
+	case sl.V == 1 && strings.HasPrefix(d.KeyFingerprint, ownerSessionPrefix):
+		want = v.macV1(a, d.Approve, d.KeyFingerprint, sl.At)
+	default:
+		return approval.ErrNoPresence
+	}
+	if !hmac.Equal([]byte(sl.MAC), []byte(want)) {
 		return approval.ErrNoPresence
 	}
 	if !d.At.IsZero() {
@@ -169,25 +257,25 @@ func (v OwnerSessionVerifier) checkSeal(a approval.Approval, d approval.Decision
 
 // ApprovalsReport is what VerifyApprovals found among the out-of-band approves in a store.
 type ApprovalsReport struct {
-	// Verified are owner-session approves whose seal verifies.
+	// Verified are sealed approves (grant or owner-session) whose seal verifies.
 	Verified []string
-	// Legacy are approves made before the cutover (a passkey or no owner-session proof):
-	// accepted as the old build's record, listed, never consumable here.
+	// Legacy are approves made before the cutover (a passkey or no sealed proof): accepted as
+	// the old build's record, listed, never consumable here.
 	Legacy []string
-	// Failed are owner-session approves whose seal is missing or does not verify: forged or
-	// edited. Any entry fails verification.
+	// Failed are sealed approves whose seal is missing or does not verify: forged or edited.
+	// Any entry fails verification.
 	Failed []string
 	// Problems are what folding the store found wrong (its own hash chain).
 	Problems []string
 }
 
-// Err is the report's verdict: an error when any owner-session approve failed its seal or the
-// store's chain has problems.
+// Err is the report's verdict: an error when any sealed approve failed its seal or the store's
+// chain has problems.
 func (r ApprovalsReport) Err() error {
 	if len(r.Failed) == 0 && len(r.Problems) == 0 {
 		return nil
 	}
-	return fmt.Errorf("approvals do not verify: %d owner-session decision(s) fail their seal (%s); %d store problem(s)",
+	return fmt.Errorf("approvals do not verify: %d sealed decision(s) fail their seal (%s); %d store problem(s)",
 		len(r.Failed), strings.Join(r.Failed, ", "), len(r.Problems))
 }
 
@@ -199,14 +287,14 @@ func VerifyApprovals(dir string, key Keyer) (ApprovalsReport, error) {
 		return ApprovalsReport{}, err
 	}
 	r := ApprovalsReport{Problems: append([]string(nil), store.Problems...)}
-	v := OwnerSessionVerifier{Key: key}
+	v := GrantVerifier{Key: key}
 	for _, a := range store.List() {
 		d := a.Decision
 		if d == nil || !d.Approve || a.Channel != approval.ChannelOutOfBand {
 			continue
 		}
 		switch {
-		case !strings.HasPrefix(d.KeyFingerprint, ownerSessionPrefix):
+		case !SealedProof(d.KeyFingerprint):
 			r.Legacy = append(r.Legacy, a.ID)
 		case v.checkSeal(a, *d) != nil:
 			r.Failed = append(r.Failed, a.ID)

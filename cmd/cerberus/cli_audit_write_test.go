@@ -241,13 +241,13 @@ func TestAuditReanchorAtTheCLIMatchesMain(t *testing.T) {
 	head, _, _ := strings.Cut(want, prompt)
 
 	*s.as = libauth.Principal{Verified: true, ID: api.LocalTrustID, Kind: libauth.KindOperator, Scopes: []string{api.ScopeAdmin}}
-	_, err := s.runAudit(t, true, "reanchor\n", "audit", "reanchor")
-	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "--approval <id>") {
-		t.Fatalf("an MCP caller: %v", err)
+	// An MCP caller without cerberus.approve asks for an approval like any caller.
+	if out, err := s.runAudit(t, true, "reanchor\n", "audit", "reanchor"); err != nil || len(broker.List()) != 1 {
+		t.Fatalf("an MCP caller:\n%s\n%v", out, err)
 	}
 	*s.as = cliKey
 	out, err := s.runAudit(t, true, "reanchor\n", "audit", "reanchor")
-	if err != nil || !strings.HasPrefix(out, head+prompt) || len(broker.List()) != 1 {
+	if err != nil || !strings.HasPrefix(out, head+prompt) || len(broker.List()) != 2 {
 		t.Fatalf("the key's first reanchor:\n%s\n%v", out, err)
 	}
 	// The approval request is itself a record, so the seq main printed is one later here.

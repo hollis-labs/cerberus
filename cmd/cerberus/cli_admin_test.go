@@ -110,17 +110,17 @@ func TestSecretsSetAtTheCLI(t *testing.T) {
 	}
 }
 
-// An MCP caller (local trust) is refused outright: the CLI names both owner paths, and no
-// approval is asked for.
-func TestSecretsSetRefusesAnMCPCaller(t *testing.T) {
+// An MCP caller (local trust) without cerberus.approve is no surface apart: like any caller
+// without it, its set asks for an approval and stores nothing.
+func TestSecretsSetByAnMCPCallerAsksForAnApproval(t *testing.T) {
 	s := newReviewServer(t, "")
 	*s.as = libauth.Principal{Verified: true, ID: api.LocalTrustID, Kind: libauth.KindOperator, Scopes: cliKey.Scopes}
-	_, _, err := runCLI(t, s.secretsCmd(true, "op-token\n"), "", "secrets", "set", "onepassword/service_account_token")
-	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "a secret is stored by the owner: on the console") {
-		t.Fatalf("an MCP caller: %v", err)
+	out, _, err := runCLI(t, s.secretsCmd(true, "op-token\n"), "", "secrets", "set", "onepassword/service_account_token")
+	if err != nil || !strings.Contains(out, "--approval apr_") {
+		t.Fatalf("an MCP caller: %v\n%s", err, out)
 	}
-	if len(s.w.Broker.List()) != 0 {
-		t.Fatal("an MCP caller asked the owner for an approval")
+	if len(s.w.Broker.List()) != 1 {
+		t.Fatal("an MCP caller's set did not ask for an approval")
 	}
 	if _, kerr := keyring.Get("cerberus", "onepassword/service_account_token"); kerr == nil {
 		t.Fatal("an MCP caller stored the value")

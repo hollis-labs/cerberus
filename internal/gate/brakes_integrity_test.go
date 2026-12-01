@@ -70,7 +70,7 @@ func TestALockdownTheLogHoldsIsRestoredAndLiftedOnlyOnATrustedChain(t *testing.T
 	if !errors.As(err, &coded) || coded.Code != CodeApprovalPending || coded.Approval == nil {
 		t.Fatalf("a lift after the reanchor asks for its approval: %v", err)
 	}
-	if _, err = broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}, ownerConsole); err != nil {
+	if _, err = broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := LiftLockdown(person, sink, store, coded.Approval.ID)

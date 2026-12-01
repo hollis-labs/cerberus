@@ -26,11 +26,11 @@ import (
 // Old recorded it with beginAudit alone, and allowed it only from an interactive terminal. Here
 // it is an admin write through the gate, recorded as connector "secrets", operation "set", config
 // {name}, with old's operation contract: the brakes and policy decide it like any admin write,
-// and the value never reaches a record (the plan binds it as a keyed digest). Setting it is the
-// owner's (the lead's ruling (a), as for the brakes and plugin install): the owner signed in on
-// the console, or a key naming with approval_id an out-of-band approval the owner decided on the
-// console, bound to the plan and so to the value. A key's first call opens that approval (409
-// approval_pending); an MCP client is refused (428) and opens none.
+// and the value never reaches a record (the plan binds it as a keyed digest). Setting it is an
+// owner operation (as the brakes and plugin install): a caller holding cerberus.approve sets it
+// directly, any other caller names with approval_id an out-of-band approval a principal holding
+// it decided, bound to the plan and so to the value. Such a caller's first call opens that
+// approval (409 approval_pending), on any surface.
 
 // SecretsConnector and SecretsSet are the names a stored-secret write is recorded under.
 const (
@@ -66,8 +66,8 @@ type SecretSetResult struct {
 	Name    string `json:"name"`
 	Length  int    `json:"length"`
 	Existed bool   `json:"existed"`
-	// Proof is what authorized the write: "console" (the owner on the console) or
-	// "approval:<id>" (the owner's out-of-band approval).
+	// Proof is what authorized the write: "grant:<digest>" (a caller holding cerberus.approve)
+	// or "approval:<id>" (an out-of-band approval a principal holding it decided).
 	Proof string `json:"proof,omitempty"`
 	// Plan is the write's plan, for a plan request; nothing was written.
 	Plan *gate.ConnectorPlan `json:"-"`
@@ -108,9 +108,9 @@ func (s *Service) SetStoredSecret(ctx context.Context, req SecretSetRequest, opt
 	name := service + "/" + key
 	spec := gate.Spec{Connector: SecretsConnector, Operation: SecretsSet, Op: secretStoreOperation(), Known: true,
 		Acknowledged: req.Acknowledged, Config: map[string]any{"name": name},
-		// The approval named is the owner's (secretProof), never a policy approval for the call.
+		// The approval named is the owner operation's (secretProof), never a policy approval for the call.
 		PlanOnly: opts.Plan, DryRun: opts.Plan, ConfirmedPlanHash: opts.ConfirmedPlanHash,
-		// The owner's approval also meets a policy approve on the write (the lead's ruling (a)).
+		// The owner-operation step also meets a policy approve on the write (the lead's ruling (a)).
 		OwnerAuthorized: true,
 		// The target is the secret's name, so an approver types what is being set; it has no
 		// labels of its own.
@@ -158,22 +158,18 @@ func (s *Service) SetStoredSecret(ctx context.Context, req SecretSetRequest, opt
 	return &SecretSetResult{Success: true, Name: name, Length: len(req.Value), Existed: existed, Proof: proof}, nil
 }
 
-// secretProof is what authorizes the write: the acknowledgment, then the owner. The owner signed
-// in on the console sets it directly; any other caller but an MCP client names the owner's
-// out-of-band approval (asked for when none is named), bound to the plan, so to this name and
-// value. An MCP client is refused and asks for nothing. Where policy also asks to approve the
-// write, the owner's approval is that approval too, one approval consumed once
-// (call.PolicyApproves); the console session alone is not an approval, so it does not meet it.
+// secretProof is what authorizes the write: the acknowledgment, then the owner-operation step
+// (gate.Call.OwnerApproval). A caller holding cerberus.approve sets it directly; any other
+// caller names an out-of-band approval a principal holding it decided (asked for when none is
+// named), bound to the plan, so to this name and value. Where policy also asks to approve the
+// write, that one step meets it.
 func (s *Service) secretProof(ctx context.Context, call *gate.Call, spec gate.Spec, name string, acknowledged bool, approvalID string) (string, error) {
 	if !acknowledged {
 		return "", gate.NewError(SecretsConnector, SecretsSet, gate.CodeAckRequired,
 			redact.Guidance("storing %s replaces what the credential store holds under that name, so it needs an acknowledgment (\"acknowledged\": true); nothing was stored", name))
 	}
-	if gate.ConsolePerson(ctx) && approvalID == "" && !call.PolicyApproves() {
-		return "console", nil
-	}
 	tgt, _ := gate.AuditTarget(spec)
 	return call.OwnerApproval(ctx, gate.OwnerApprovalRequest{Connector: SecretsConnector, Operation: SecretsSet, Target: tgt,
 		ArgsDigest: s.gate.Sink().Digest(spec.Config), ApprovalID: approvalID, What: "storing secret " + name,
-		Rule: "secrets.set", Reason: "a stored secret is set by the owner on the console", Plan: spec.Plan})
+		Rule: "secrets.set", Reason: "a stored secret is set by a holder of " + gate.ApproveScope + " or with their approval", Plan: spec.Plan})
 }

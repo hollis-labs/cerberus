@@ -18,10 +18,11 @@ import (
 // names under details (approval_pending on a lift), a brake that is not engaged the old 409.
 //
 // Who may do what is the gate's, as it was the old daemon's: anyone holding cerberus.admin
-// engages (an agent may stop itself); a lift is a person's, with the owner's out-of-band
-// approval decided on the console; a suspension is reset by a person typing "reset <id>". The
-// only person on this API is the owner's console session (GatePrincipal), so an API key is
-// refused a lift or a reset with 428 approval_required, as the old daemon refused an agent.
+// engages (an agent may stop itself); a lift and a suspension reset are owner operations:
+// a caller holding cerberus.approve does it directly; any other caller names with approval_id the
+// out-of-band approval its first call opened (409 approval_pending, the approval under details)
+// once a principal holding cerberus.approve approved it. MCP callers follow the same rules.
+// A person on the console also types "reset <id>" to reset, as a confirmation.
 
 // brakes is the gate's brakes, or false after answering that there are none: observe mode,
 // where the old Cerberus holds them (the approvals routes' 503).
@@ -86,8 +87,9 @@ func (a *API) brakeFreeze(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// brakeLiftLockdown lifts the lockdown: the first call asks for the owner's approval
-// (409 approval_pending naming it), the call naming it with approval_id lifts.
+// brakeLiftLockdown lifts the lockdown: directly for a caller holding cerberus.approve; otherwise
+// the first call asks for an approval (409 approval_pending naming it), and the call naming it
+// with approval_id lifts.
 func (a *API) brakeLiftLockdown(w http.ResponseWriter, r *http.Request) {
 	var args gate.BrakeLiftArgs
 	a.brakeAction(w, r, &args, func(g *gate.Gate) (brake.State, error) {

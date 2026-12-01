@@ -42,17 +42,20 @@ func breakGlass(args laneArgs, reason, typed string) laneArgs {
 	return args
 }
 
-var cliHuman = Principal{Kind: PrincipalHuman, Via: ViaCLI, Client: "cerberus-cli"}
+// cliHuman is the caller that breaks glass: a key at the CLI holding
+// cerberus.approve (whatever its kind label: break glass is a grant).
+var cliHuman = Principal{Kind: PrincipalAgent, Via: ViaCLI, Client: "cerberus-cli", Session: "key:k_cli",
+	Subject: "key:k_cli", TokenID: "k_cli", AuthMethod: "api_key", Scopes: []string{"cerberus.operate", ApproveScope}}
 
-// On a dev target a person breaks glass past an approve that asks for two
-// out-of-band approvers: it runs, the break_glass record comes before the
+// On a dev target a principal holding cerberus.approve breaks glass past an
+// approve that asks for two out-of-band approvers: it runs, the break_glass record comes before the
 // intent and links to it, the operator is notified, and a follow-up opens.
 func TestBreakGlassGetsPastAnApprove(t *testing.T) {
 	broker, sink := oobTwoApprovers(t)
 	var n notes
 	n.install(t)
 	svc, backend := dockerLane(t, sink)
-	ctx := callerAs(cliHuman, SurfaceSocket)
+	ctx := as(cliHuman)
 	if _, err := svc.Execute(ctx, breakGlass(devStop(), "the incident needs it now", "dev-box")); err != nil || backend.stopped != "web" {
 		t.Fatalf("break glass: %v", err)
 	}
@@ -83,10 +86,9 @@ func TestBreakGlassGetsPastAnApprove(t *testing.T) {
 	if len(n.sent) != 1 || !strings.Contains(n.sent[0], "break glass used") {
 		t.Fatalf("notifications %v", n.sent)
 	}
-	if _, err := broker.AckBreakGlassAs(callerAs(Principal{Kind: PrincipalAgent, Via: ViaMCPStdio}, SurfaceSocket), open[0].ID, "fine"); !errors.Is(err, errAckNotHuman) {
-		t.Fatalf("an agent acknowledged a break glass: %v", err)
-	}
-	if _, err := broker.AckBreakGlassAs(ctx, open[0].ID, "reviewed"); err != nil || len(broker.UnackedBreakGlass()) != 0 {
+	// Acknowledging needs cerberus.approve (its route); any surface, MCP included.
+	mcpApprover := Principal{Kind: PrincipalAgent, Via: ViaMCPStdio, Session: "key:k_mcp", Subject: "key:k_mcp", Scopes: []string{ApproveScope}}
+	if _, err := broker.AckBreakGlassAs(callerAs(mcpApprover, SurfaceSocket), open[0].ID, "reviewed"); err != nil || len(broker.UnackedBreakGlass()) != 0 {
 		t.Fatalf("ack: %v", err)
 	}
 	if kinds := kinds(sink.Records(), "break_glass"); strings.Join(kinds, ",") != "break_glass,break_glass_acked" {
@@ -95,7 +97,7 @@ func TestBreakGlassGetsPastAnApprove(t *testing.T) {
 }
 
 // Break glass never gets past a deny, and asks for the target typed, a
-// reason and a person at the CLI; nothing runs when it is refused.
+// reason and cerberus.approve; nothing runs when it is refused.
 func TestBreakGlassRefusals(t *testing.T) {
 	_, sink := oobTwoApprovers(t)
 	svc, backend := dockerLane(t, sink)
@@ -104,10 +106,10 @@ func TestBreakGlassRefusals(t *testing.T) {
 		args laneArgs
 		says string
 	}{
-		"no reason":   {callerAs(cliHuman, SurfaceSocket), breakGlass(devStop(), "  ", "dev-box"), "needs a reason"},
-		"wrong typed": {callerAs(cliHuman, SurfaceSocket), breakGlass(devStop(), "why", "dev"), "target typed exactly (dev-box)"},
-		"an agent":    {callerAs(Principal{Kind: PrincipalAgent, Via: ViaCLI}, SurfaceSocket), breakGlass(devStop(), "why", "dev-box"), "a person at their own terminal"},
-		"the console": {callerAs(WebSessionPrincipal("s"), SurfaceSocket), breakGlass(devStop(), "why", "dev-box"), "a person at their own terminal"},
+		"no reason":               {as(cliHuman), breakGlass(devStop(), "  ", "dev-box"), "needs a reason"},
+		"wrong typed":             {as(cliHuman), breakGlass(devStop(), "why", "dev"), "target typed exactly (dev-box)"},
+		"a key without approve":   {callerAs(keyPrincipal("k_op", "cerberus.operate"), SurfaceSocket), breakGlass(devStop(), "why", "dev-box"), "needs " + ApproveScope},
+		"a person without grants": {callerAs(Principal{Kind: PrincipalHuman, Via: ViaCLI}, SurfaceSocket), breakGlass(devStop(), "why", "dev-box"), "needs " + ApproveScope},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := svc.Execute(c.ctx, c.args)
@@ -117,12 +119,12 @@ func TestBreakGlassRefusals(t *testing.T) {
 		})
 	}
 	withPDP(t, constantPDP{decision: policy.Deny})
-	if _, err := svc.Execute(callerAs(cliHuman, SurfaceSocket), breakGlass(devStop(), "why", "dev-box")); connectorErrorCode(err) != CodePolicyDenied || !strings.Contains(err.Error(), "never a deny") {
+	if _, err := svc.Execute(as(cliHuman), breakGlass(devStop(), "why", "dev-box")); connectorErrorCode(err) != CodePolicyDenied || !strings.Contains(err.Error(), "never a deny") {
 		t.Fatalf("a deny: %v", err)
 	}
 	withPDP(t, constantPDP{decision: policy.Approve})
 	withEnforcement(t, nil)
-	if _, err := svc.Execute(callerAs(cliHuman, SurfaceSocket), breakGlass(devStop(), "why", "dev-box")); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), "needs the daemon") {
+	if _, err := svc.Execute(as(cliHuman), breakGlass(devStop(), "why", "dev-box")); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), "needs the daemon") {
 		t.Fatalf("no daemon: %v", err)
 	}
 }
@@ -131,7 +133,7 @@ func TestBreakGlassRefusals(t *testing.T) {
 func TestBreakGlassIsRateLimited(t *testing.T) {
 	_, sink := oobTwoApprovers(t)
 	svc, backend := dockerLane(t, sink)
-	ctx := callerAs(cliHuman, SurfaceSocket)
+	ctx := as(cliHuman)
 	for i := 0; i < policy.DefaultBreakGlassPerTarget; i++ {
 		if _, err := svc.Execute(ctx, breakGlass(devStop(), "why", "dev-box")); err != nil {
 			t.Fatalf("use %d: %v", i, err)
@@ -144,13 +146,13 @@ func TestBreakGlassIsRateLimited(t *testing.T) {
 	}
 }
 
-// On a protected target break glass is completed out of band on the
-// console (D2): the call asks, the owner approves on the console, and the
-// retry naming the approval runs. (A passkey in the old build.)
-func TestBreakGlassOnAProtectedTargetNeedsTheOwnersConsole(t *testing.T) {
+// On a protected target break glass is completed out of band (D2): the call
+// asks, a principal holding cerberus.approve approves, and the retry naming
+// the approval runs. (A passkey in the old build.)
+func TestBreakGlassOnAProtectedTargetIsCompletedOutOfBand(t *testing.T) {
 	broker, sink := oobTwoApprovers(t)
 	svc, backend := dockerLane(t, sink)
-	ctx := callerAs(cliHuman, SurfaceSocket)
+	ctx := as(cliHuman)
 	unlabeled := laneArgs{Connector: "docker", Operation: "stop", Config: map[string]any{"container": "web"}, Acknowledged: true}
 	_, err := svc.Execute(ctx, breakGlass(unlabeled, "prod is down", "web"))
 	var coded *Error
@@ -161,11 +163,11 @@ func TestBreakGlassOnAProtectedTargetNeedsTheOwnersConsole(t *testing.T) {
 	if a.BreakGlass == nil || a.BreakGlass.Reason != "prod is down" || a.Channel != approval.ChannelOutOfBand {
 		t.Fatalf("pending break glass %+v", a)
 	}
-	if _, err := broker.DecideAs(callerAs(WebSessionPrincipal("s1"), SurfaceWeb), a.ID, ApprovalDecisionArgs{Approve: true}, OwnerSession{}); !errors.Is(err, approval.ErrNoPresence) {
-		t.Fatalf("a console approve without the owner's session: %v", err)
+	if _, err := broker.DecideAs(callerAs(WebSessionPrincipal("s1"), SurfaceWeb), a.ID, ApprovalDecisionArgs{Approve: true}); !errors.Is(err, errNoApproveScope) {
+		t.Fatalf("an approve without the scope: %v", err)
 	}
-	if _, err := broker.DecideAs(asOwner(), a.ID, ApprovalDecisionArgs{Approve: true}, ownerConsole); err != nil {
-		t.Fatalf("the owner's console approve: %v", err)
+	if _, err := broker.DecideAs(asOwner(), a.ID, ApprovalDecisionArgs{Approve: true}); err != nil {
+		t.Fatalf("the owner's approve: %v", err)
 	}
 	retry := breakGlass(unlabeled, "prod is down", "web")
 	retry.ApprovalID = a.ID
@@ -174,5 +176,31 @@ func TestBreakGlassOnAProtectedTargetNeedsTheOwnersConsole(t *testing.T) {
 	}
 	if open := broker.UnackedBreakGlass(); len(open) != 1 || open[0].ID != a.ID {
 		t.Fatalf("follow-ups %+v", open)
+	}
+}
+
+// With self-approval off, breaking glass (which approves the caller's own
+// call) is completed out of band on every target, by another principal
+// holding cerberus.approve.
+func TestBreakGlassWithSelfApprovalOffIsCompletedByAnother(t *testing.T) {
+	broker, sink := oobTwoApprovers(t)
+	broker.SetAllowSelfApproval(false)
+	svc, backend := dockerLane(t, sink)
+	ctx := as(cliHuman)
+	_, err := svc.Execute(ctx, breakGlass(devStop(), "the incident needs it now", "dev-box"))
+	var coded *Error
+	if !errors.As(err, &coded) || coded.Code != CodeApprovalPending || backend.stopped != "" {
+		t.Fatalf("asking: %v", err)
+	}
+	if _, err := broker.DecideAs(ctx, coded.Approval.ID, ApprovalDecisionArgs{Approve: true}); !errors.Is(err, errSelfApproval) {
+		t.Fatalf("the caller approved its own break glass: %v", err)
+	}
+	if _, err := broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}); err != nil {
+		t.Fatalf("another approver: %v", err)
+	}
+	retry := breakGlass(devStop(), "the incident needs it now", "dev-box")
+	retry.ApprovalID = coded.Approval.ID
+	if _, err := svc.Execute(ctx, retry); err != nil || backend.stopped != "web" {
+		t.Fatalf("retry: %v", err)
 	}
 }

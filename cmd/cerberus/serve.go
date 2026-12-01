@@ -13,6 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	libauth "github.com/hollis-labs/libs/security/auth"
+
 	"github.com/hollis-labs/substrate/module"
 	"github.com/hollis-labs/substrate/modules/auth"
 	"github.com/hollis-labs/substrate/modules/database"
@@ -237,6 +239,9 @@ func (c *cerberus) serve(ctx context.Context) error {
 	if id == nil {
 		return errors.New("the identity module must be started")
 	}
+	if err = useImpliesOperate(app); err != nil {
+		return err
+	}
 	data, err := openDataAccess(context.WithoutCancel(ctx), adm, c.home)
 	if err != nil {
 		return err
@@ -262,7 +267,7 @@ func (c *cerberus) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Outermost first: the key guard (no machine credential may be minted with approve), then
+	// Outermost first: the key guard (one live key per reserved channel name), then
 	// the identity middleware (the session cookie becomes the bearer the guard verifies, and
 	// cookie writes need X-Requested-With and a same-origin Origin), then the host (guard,
 	// routes).
@@ -431,6 +436,9 @@ func startSupervision(app *module.App) (supervision, error) {
 		if err = superviseOptions(app, &opts, reg, dirs.Data, home, ops); err != nil {
 			return supervision{}, err
 		}
+		// cerberus.approvals.allow_self_approval (default true): may a principal approve what
+		// its own identity asked for.
+		opts.Gate.Broker().SetAllowSelfApproval(cfg.Approvals.AllowSelfApproval())
 	}
 	// supervise.New refuses supervise mode without the gate: nothing is wired to mutate ungated.
 	lane, err := supervise.New(opts)
@@ -508,8 +516,9 @@ func superviseOptions(app *module.App, opts *supervise.Options, reg *registry.Re
 	if err != nil {
 		return fmt.Errorf("open the approvals store: %w", err)
 	}
-	// The default verifier seals and checks owner-session decisions with the audit chain's digest key.
-	broker.SetVerifier(gate.OwnerSessionVerifier{Key: sink})
+	// The default verifier seals and checks grant decisions (and verifies the owner-session
+	// decisions made before them) with the audit chain's digest key.
+	broker.SetVerifier(gate.GrantVerifier{Key: sink})
 	opts.Gate = gate.New(gate.Options{
 		Sink:        opssink.Wrap(sink, ops),
 		Policy:      pdp,
@@ -525,3 +534,22 @@ func superviseOptions(app *module.App, opts *supervise.Options, reg *registry.Re
 // policyDir is where the operator's policy lives: the config dir, beside the override file
 // (plan section 6).
 func policyDir(home string) string { return filepath.Join(configDir(home), "policy") }
+
+// useImpliesOperate makes the guard read cerberus.use as cerberus.operate (api.UseImpliesOperate):
+// Substrate's identity roles grant admin and member users cerberus.use, which Cerberus's routes
+// and tools accept wherever they accept cerberus.operate. It wraps the verifier chain the auth
+// and identity modules installed, so it runs after identity has started.
+func useImpliesOperate(app *module.App) error {
+	g := auth.Guard(app)
+	cur, _ := app.Value(auth.VerifierKey)
+	v, ok := cur.(libauth.Verifier)
+	if g == nil || !ok || v == nil {
+		return nil
+	}
+	wrapped := api.UseImpliesOperate(v)
+	if err := g.Apply(g.Mode(), wrapped); err != nil {
+		return fmt.Errorf("make cerberus.use grant cerberus.operate: %w", err)
+	}
+	app.Set(auth.VerifierKey, wrapped)
+	return nil
+}

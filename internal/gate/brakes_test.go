@@ -78,40 +78,36 @@ func withLiftBroker(t *testing.T) *Broker {
 	return broker
 }
 
-// Anyone engages; only a person lifts, and only with an out-of-band
-// approval the owner decided on the console. The old build let a person at
-// the CLI lift on their terminal when no passkey was enrolled; with the
-// owner's console session always the proof (decision 0.1) there is no such
-// floor.
+// Anyone engages. A lift is an owner operation: a caller without
+// cerberus.approve lifts only with an out-of-band approval a principal
+// holding it decided (and nothing without the daemon holding approvals);
+// a caller holding it lifts directly, on any surface, MCP included.
 func TestLiftingIsProtected(t *testing.T) {
 	store := withBrakes(t)
 	sink := audit.NewMemory()
-	agent := callerAs(Principal{Kind: PrincipalAgent, Via: ViaMCPStdio}, SurfaceSocket)
+	agent := as(Principal{Kind: PrincipalAgent, Via: ViaMCPStdio, Session: "key:k_agent", Subject: "key:k_agent", Scopes: []string{"cerberus.admin"}})
 	if _, _, err := EngageLockdown(agent, sink, store, "an agent stopping itself"); err != nil {
 		t.Fatalf("an agent engaging: %v", err)
 	}
-	if _, err := LiftLockdown(agent, sink, store, ""); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), "--approval <id>") || !strings.Contains(err.Error(), "on the console") {
-		t.Fatalf("an MCP agent lifting, refused naming both owner paths: %v", err)
-	}
-	cli := callerAs(confirmHuman, SurfaceSocket)
-	// No broker, no approval: nothing is lifted on a terminal alone.
-	if st, err := LiftLockdown(cli, sink, store, ""); connectorErrorCode(err) != CodeApprovalPending || !strings.Contains(err.Error(), "holds no approvals") || st.Lockdown == nil {
-		t.Fatalf("a person at the CLI with no daemon: %v", err)
+	// No broker, no approval: nothing is lifted without approve.
+	if st, err := LiftLockdown(agent, sink, store, ""); connectorErrorCode(err) != CodeApprovalPending || !strings.Contains(err.Error(), "holds no approvals") ||
+		!strings.Contains(err.Error(), ApproveScope) || strings.Contains(err.Error(), "console") || st.Lockdown == nil {
+		t.Fatalf("lifting with no daemon: %v", err)
 	} else if redact.Text(err.Error()) != err.Error() {
 		t.Fatalf("redaction rewrote the refusal: %q", redact.Text(err.Error()))
 	}
 	broker := withLiftBroker(t)
-	_, err := LiftLockdown(cli, sink, store, "")
+	_, err := LiftLockdown(agent, sink, store, "")
 	var coded *Error
 	if !errors.As(err, &coded) || coded.Code != CodeApprovalPending || coded.Approval == nil || coded.Approval.Channel != approval.ChannelOutOfBand {
-		t.Fatalf("a person at the CLI asking: %v", err)
+		t.Fatalf("an MCP agent asking: %v", err)
 	}
-	if _, err = broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}, ownerConsole); err != nil {
+	if _, err = broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}); err != nil {
 		t.Fatalf("the owner approving: %v", err)
 	}
-	st, err := LiftLockdown(cli, sink, store, coded.Approval.ID)
+	st, err := LiftLockdown(agent, sink, store, coded.Approval.ID)
 	if err != nil || st.Lockdown != nil {
-		t.Fatalf("a person at the CLI with the approval: %v %+v", err, st)
+		t.Fatalf("the MCP agent with the approval: %v %+v", err, st)
 	}
 	var lifted bool
 	for _, r := range sink.Records() {
@@ -120,12 +116,29 @@ func TestLiftingIsProtected(t *testing.T) {
 	if !lifted {
 		t.Fatal("lifting was not recorded")
 	}
+
+	// An MCP client holding approve lifts directly.
+	approver := as(Principal{Kind: PrincipalAgent, Via: ViaMCPStdio, Session: "key:k_mcp", Subject: "key:k_mcp", Scopes: []string{"cerberus.admin", ApproveScope}})
+	if _, _, err = EngageLockdown(approver, sink, store, "again"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = LiftLockdown(approver, sink, store, ""); err != nil || st.Lockdown != nil {
+		t.Fatalf("an approve holder lifting: %v %+v", err, st)
+	}
+	lifted = false
+	for _, r := range sink.Records() {
+		lifted = lifted || (r.Kind == audit.KindBrakeChanged && strings.Contains(r.Note, "LOCKDOWN lifted ("+GrantProof("key:k_mcp")+")"))
+	}
+	if !lifted {
+		t.Fatal("the direct lift was not recorded with its grant proof")
+	}
 }
 
-// The owner may approve their own lift, from the surface that asked (the
-// owner-session rule, the passkey's in the old build); nothing lets one
-// through without the owner's console session.
-func TestBrakeSelfApprovalNeedsTheOwnerSession(t *testing.T) {
+// With self-approval on (the default), the owner lifts directly with their own
+// approve. With it off, the owner's lift asks for an approval, which the owner
+// cannot decide (another session of theirs neither) and a principal without
+// approve cannot either; a second owner can, and the retry lifts.
+func TestAnApproveHolderLiftsDirectlyUnlessSelfApprovalIsOff(t *testing.T) {
 	store := withBrakes(t)
 	broker := withLiftBroker(t)
 	sink := audit.NewMemory()
@@ -133,10 +146,18 @@ func TestBrakeSelfApprovalNeedsTheOwnerSession(t *testing.T) {
 	if _, _, err := EngageLockdown(web, sink, store, "drill"); err != nil {
 		t.Fatal(err)
 	}
+	if st, err := LiftLockdown(web, sink, store, ""); err != nil || st.Lockdown != nil {
+		t.Fatalf("the owner lifting directly: %v", err)
+	}
+
+	broker.SetAllowSelfApproval(false)
+	if _, _, err := EngageLockdown(web, sink, store, "drill 2"); err != nil {
+		t.Fatal(err)
+	}
 	_, err := LiftLockdown(web, sink, store, "")
 	var coded *Error
-	if !errors.As(err, &coded) || coded.Code != CodeApprovalPending || coded.Approval == nil {
-		t.Fatalf("a lift: %v", err)
+	if !errors.As(err, &coded) || coded.Code != CodeApprovalPending || coded.Approval == nil || !strings.Contains(err.Error(), "self-approval is off") {
+		t.Fatalf("a lift with self-approval off: %v", err)
 	}
 	id := coded.Approval.ID
 	stillLocked := func(what string) {
@@ -148,16 +169,24 @@ func TestBrakeSelfApprovalNeedsTheOwnerSession(t *testing.T) {
 			t.Fatalf("%s: lifted: %v", what, lerr)
 		}
 	}
-	for _, p := range []Principal{humanWeb, humanCLI} {
-		if _, derr := broker.DecideAs(as(p), id, ApprovalDecisionArgs{Approve: true}, OwnerSession{}); derr == nil {
-			t.Fatalf("%s decided the lift without the owner's session", p.Via)
+	ownerElsewhere := ownerPrincipal()
+	ownerElsewhere.Session = "sess_phone"
+	for name, ctx := range map[string]context.Context{
+		"the owner":                     web,
+		"another session of the owner":  WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), ownerElsewhere),
+		"a person without approve":      as(humanWeb),
+		"a key with admin, not approve": asKey("k_admin", "cerberus.admin"),
+	} {
+		if _, derr := broker.DecideAs(ctx, id, ApprovalDecisionArgs{Approve: true}); derr == nil {
+			t.Fatalf("%s decided the lift", name)
 		}
 	}
-	stillLocked("no owner session")
+	stillLocked("no other approver")
 
-	// The requester's own surface, as the owner: the owner-session rule.
-	if _, err = broker.DecideAs(web, id, ApprovalDecisionArgs{Approve: true}, ownerConsole); err != nil {
-		t.Fatalf("the owner approving their own lift: %v", err)
+	second := ownerPrincipal()
+	second.Session, second.Subject = "sess_second", "user:u_second"
+	if _, err = broker.DecideAs(WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), second), id, ApprovalDecisionArgs{Approve: true}); err != nil {
+		t.Fatalf("a second owner approving the lift: %v", err)
 	}
 	st, err := LiftLockdown(web, sink, store, id)
 	if err != nil || st.Lockdown != nil {
@@ -222,11 +251,11 @@ func TestALiftRefusesAnApprovalMetOnATerminal(t *testing.T) {
 	}
 }
 
-// The lead's ruling (a)+(b) on decision 0.1: an operator's key at the CLI lifts a brake, and
-// resets a suspension, only by naming an approval the owner decided on the console. Asking
-// opens one; the owner's console approval is what lets the retry through, and nothing else
-// does: not a pending approval, not one the key approved itself, never an MCP client.
-func TestAKeyLiftsAndResetsOnlyWithTheOwnersConsoleApproval(t *testing.T) {
+// A key without cerberus.approve lifts a brake only by naming an approval a principal holding
+// it decided. Asking opens one; that approval is what lets the retry through, and nothing else
+// does: not a pending approval, not the key deciding it itself (it lacks the scope), and not
+// another caller naming it.
+func TestAKeyWithoutApproveLiftsOnlyWithAnApproval(t *testing.T) {
 	store := withBrakes(t)
 	broker := withLiftBroker(t)
 	sink := audit.NewMemory()
@@ -242,15 +271,15 @@ func TestAKeyLiftsAndResetsOnlyWithTheOwnersConsoleApproval(t *testing.T) {
 	if st, lerr := LiftLockdown(key, sink, store, coded.Approval.ID); lerr == nil || st.Lockdown == nil {
 		t.Fatalf("a key lifted on a pending approval: %v", lerr)
 	}
-	if _, err = broker.DecideAs(key, coded.Approval.ID, ApprovalDecisionArgs{Approve: true}, OwnerSession{}); err == nil {
+	if _, err = broker.DecideAs(key, coded.Approval.ID, ApprovalDecisionArgs{Approve: true}); err == nil {
 		t.Fatal("the key approved its own lift")
 	}
-	if _, err = broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}, ownerConsole); err != nil {
+	if _, err = broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}); err != nil {
 		t.Fatalf("the owner approving: %v", err)
 	}
 	mcp := callerAs(Principal{Kind: PrincipalAgent, Via: ViaMCPStdio, Client: "key:k1", Session: "key:k1"}, SurfaceSocket)
 	if _, err = LiftLockdown(mcp, sink, store, coded.Approval.ID); connectorErrorCode(err) != CodeApprovalRequired {
-		t.Fatalf("an MCP client naming the owner's approval: %v", err)
+		t.Fatalf("another caller naming the key's approval: %v", err)
 	}
 	st, err := LiftLockdown(key, sink, store, coded.Approval.ID)
 	if err != nil || st.Lockdown != nil {

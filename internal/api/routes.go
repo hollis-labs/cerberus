@@ -39,10 +39,13 @@ const (
 	ScopeRead    = "cerberus.read"
 	ScopeOperate = "cerberus.operate"
 	ScopeAdmin   = "cerberus.admin"
-	// ScopeApprove is held only by the owner's console identity session (decision 0.1). The
-	// server refuses it on every API key, and the approve routes also refuse any caller that is
-	// not a signed-in person.
-	ScopeApprove = "cerberus.approve"
+	// ScopeApprove decides approvals and meets an owner operation's approval step. It is an
+	// ordinary grantable scope: any principal holding it (a person, an API key, a token, an MCP
+	// client) approves, on any surface.
+	ScopeApprove = gate.ApproveScope
+	// ScopeUse is what Substrate's identity roles grant (admin and member): it grants what
+	// cerberus.operate grants (UseImpliesOperate).
+	ScopeUse = "cerberus.use"
 )
 
 // Scopes are the scopes a route may require.
@@ -234,17 +237,17 @@ func (a *API) table() []Route {
 	rs = append(rs, a.hostActionRoutes()...)
 	rs = append(rs, a.fleetRoutes()...)
 	rs = append(rs,
-		// Approvals (the old socket's /approvals routes): anyone who may read sees them; only the
-		// owner signed in to the console decides, revokes or acknowledges one (decision 0.1).
+		// Approvals (the old socket's /approvals routes): anyone who may read sees them; any
+		// principal holding cerberus.approve decides, revokes or acknowledges one, on any surface.
 		Route{http.MethodGet, "/api/approvals", ScopeRead, a.approvalList},
 		Route{http.MethodGet, "/api/approvals/{id}", ScopeRead, a.approvalGet},
-		Route{http.MethodPost, "/api/approvals/{id}/decide", ScopeApprove, personOnly(a.approvalDecide)},
-		Route{http.MethodPost, "/api/approvals/{id}/revoke", ScopeApprove, personOnly(a.approvalRevoke)},
-		Route{http.MethodPost, "/api/approvals/{id}/ack-break-glass", ScopeApprove, personOnly(a.approvalAckBreakGlass)},
+		Route{http.MethodPost, "/api/approvals/{id}/decide", ScopeApprove, a.approvalDecide},
+		Route{http.MethodPost, "/api/approvals/{id}/revoke", ScopeApprove, a.approvalRevoke},
+		Route{http.MethodPost, "/api/approvals/{id}/ack-break-glass", ScopeApprove, a.approvalAckBreakGlass},
 		// The brakes (the old socket's /brakes routes): anyone who may read sees them; engaging,
-		// lifting and resetting need cerberus.admin, and the gate decides the rest as the old
-		// daemon did (brakes.go): engaging is open, a lift needs a person and the owner's console
-		// approval, a reset a person and the typed phrase.
+		// lifting and resetting need cerberus.admin, and the gate decides the rest (brakes.go):
+		// engaging is open; a lift or a reset is an owner operation, met by a caller holding
+		// cerberus.approve or with an approval a principal holding it decided.
 		Route{http.MethodGet, "/api/brakes", ScopeRead, a.brakesGet},
 		Route{http.MethodPost, "/api/brakes/lockdown", ScopeAdmin, a.brakeLockdown},
 		Route{http.MethodPost, "/api/brakes/lockdown/lift", ScopeAdmin, a.brakeLiftLockdown},
@@ -600,26 +603,11 @@ func unknownAction(w http.ResponseWriter, r *http.Request) {
 	apierr.Write(w, http.StatusNotFound, "not_found", fmt.Sprintf("unknown resource action %q", r.PathValue("action")), nil)
 }
 
-// personOnly refuses any caller that is not a signed-in person in a console session: an API
-// key, a token minted from one, and a local-trust principal all get 403 user_required, the
-// identity module's answer for person-only routes. The guard has already checked the scope.
-func personOnly(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		p, ok := libauth.FromContext(r.Context())
-		_, viaMCP := mcpCallerFrom(r.Context())
-		// An MCP tool call is an agent's whoever sent it, even a console session on /mcp.
-		if !ok || !IsConsolePerson(p) || viaMCP {
-			apierr.Write(w, http.StatusForbidden, "user_required", "this needs the owner signed in to the console", nil)
-			return
-		}
-		next(w, r)
-	}
-}
-
-// IsConsolePerson reports whether p is a signed-in person in a console session, the only kind of
-// caller allowed to approve: the identity module's session principal (kind "user", a session
-// id), never a token minted from it at /api/token (which carries a token id or a parent, even
-// when it still names the person), an API key, or local trust.
+// IsConsolePerson reports whether p is a signed-in person in a console session: the identity
+// module's session principal (kind "user", a session id), never a token minted from it at
+// /api/token (which carries a token id or a parent, even when it still names the person), an API
+// key, or local trust. It labels the caller (human via web, for default policy and interactive
+// confirmations); it never decides authority, which is scopes.
 func IsConsolePerson(p libauth.Principal) bool {
 	return p.Verified && p.Kind == "user" && strings.HasPrefix(p.ID, "user:") && p.SessionID != "" &&
 		p.TokenID == "" && p.Parent == ""

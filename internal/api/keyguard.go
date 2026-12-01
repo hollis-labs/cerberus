@@ -14,23 +14,9 @@ import (
 	"github.com/hollis-labs/substrate/apierr"
 )
 
-// RefusedKeyScope reports why a scope may not be granted to an API key, a pairing code or any
-// other machine credential, or "" when it may. Approving is the owner's console session alone
-// (decision 0.1), so no machine credential may hold cerberus.approve, directly or through a
-// wildcard that covers it ("*", "cerberus.*").
-func RefusedKeyScope(scope string) string {
-	switch strings.TrimSpace(scope) {
-	case "*", "cerberus.*":
-		return fmt.Sprintf("scope %q would cover %s, which no key may hold; grant cerberus.read, cerberus.operate or cerberus.admin", scope, ScopeApprove)
-	case ScopeApprove:
-		return fmt.Sprintf("%s is held only by the owner's console session, never by a key", ScopeApprove)
-	}
-	return ""
-}
-
-// mintRoutes are the identity routes that create a machine credential with scopes: the admin
+// mintRoutes are the identity routes that create a machine credential with a name: the admin
 // keys route, pairing codes, and a person's own keys (mounted by identity since the pin of
-// 2026-11-30; a session holding approve could otherwise put it on a key there).
+// 2026-11-30).
 var mintRoutes = map[string]bool{"/api/identity/keys": true, "/api/identity/pairing-codes": true, "/api/identity/me/keys": true}
 
 // LiveKey is an API key that is neither revoked nor expired.
@@ -75,23 +61,15 @@ func ReservedKeyName(name string) bool {
 	return ok
 }
 
-// RefusedKeyName reports why a key named name, holding scopes, may not be minted beside the
-// live keys, or "" when it may. A reserved name (CLIKeyName, MCPKeyName) sets the caller's
-// channel, so a second live key with it could pass as that client: only one may be live, and it
-// holds only cerberus.read, cerberus.operate and cerberus.admin.
-func RefusedKeyName(name string, scopes []string, live []LiveKey) string {
+// RefusedKeyName reports why a key named name may not be minted beside the live keys, or ""
+// when it may. A reserved name (CLIKeyName, MCPKeyName) sets the caller's channel, so a second
+// live key with it could pass as that client: only one may be live. The name limits no scope:
+// the key holds what it is minted with, like any other.
+func RefusedKeyName(name string, live []LiveKey) string {
 	name = strings.TrimSpace(name)
 	channel, reserved := reservedKeyChannels[name]
 	if !reserved {
 		return ""
-	}
-	for _, s := range scopes {
-		switch strings.TrimSpace(s) {
-		case ScopeRead, ScopeOperate, ScopeAdmin:
-		default:
-			return fmt.Sprintf("the key name %s is reserved: its calls are recorded via %s, and it holds only %s, %s or %s, not %q",
-				name, channel, ScopeRead, ScopeOperate, ScopeAdmin, strings.TrimSpace(s))
-		}
 	}
 	for _, k := range live {
 		if strings.TrimSpace(k.Name) == name {
@@ -102,10 +80,10 @@ func RefusedKeyName(name string, scopes []string, live []LiveKey) string {
 	return ""
 }
 
-// KeyGuard refuses a request that would mint a machine credential holding a refused scope
-// (RefusedKeyScope), or a second live key with a reserved name (RefusedKeyName; live lists the
-// live keys, and nil skips that check). It wraps the handler the identity routes are served
-// from.
+// KeyGuard refuses a request that would mint a second live key with a reserved name
+// (RefusedKeyName; live lists the live keys, and nil skips that check). Scopes are not limited:
+// a key is minted with the scopes asked for, cerberus.approve included. It wraps the handler
+// the identity routes are served from.
 func KeyGuard(next http.Handler, live LiveKeyLister) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !mintRoutes[strings.TrimSuffix(r.URL.Path, "/")] {
@@ -118,16 +96,9 @@ func KeyGuard(next http.Handler, live LiveKeyLister) http.Handler {
 			return
 		}
 		var in struct {
-			Name   string   `json:"name"`
-			Scopes []string `json:"scopes"`
+			Name string `json:"name"`
 		}
 		if json.Unmarshal(body, &in) == nil {
-			for _, s := range in.Scopes {
-				if why := RefusedKeyScope(s); why != "" {
-					apierr.Write(w, http.StatusForbidden, "scope_not_grantable", why, map[string]any{"scope": s})
-					return
-				}
-			}
 			if ReservedKeyName(in.Name) {
 				var keys []LiveKey
 				if live != nil {
@@ -137,7 +108,7 @@ func KeyGuard(next http.Handler, live LiveKeyLister) http.Handler {
 						return
 					}
 				}
-				if why := RefusedKeyName(in.Name, in.Scopes, keys); why != "" {
+				if why := RefusedKeyName(in.Name, keys); why != "" {
 					apierr.Write(w, http.StatusConflict, "key_name_reserved", why, map[string]any{"name": strings.TrimSpace(in.Name)})
 					return
 				}

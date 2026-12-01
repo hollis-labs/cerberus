@@ -16,9 +16,10 @@ import (
 )
 
 // auditCmd is `cerberus audit`: verify, the old build's check of the audit chain (contiguous,
-// hash-linked, its anchored head present), plus the owner-session seals on the approvals store
-// (decision 0.1, @archie's ruling (b)), where a sealed decision that does not verify fails it
-// and a decision from before the cutover is listed as legacy; and tail and query, the old reads
+// hash-linked, its anchored head present), plus the decision seals on the approvals store
+// (grant decisions, and owner-session ones made before them; @archie's ruling (b)), where a
+// sealed decision that does not verify fails it and a decision from before the cutover is
+// listed as legacy; and tail and query, the old reads
 // (cli_audit.go). Its -o is old's, for tail and query.
 func auditCmd() *cobra.Command {
 	var output string
@@ -30,7 +31,7 @@ func auditCmd() *cobra.Command {
 	}), &output)...)
 	group.AddCommand(&cobra.Command{
 		Use:   "verify",
-		Short: "Verify the audit chain and the approvals' owner-session seals",
+		Short: "Verify the audit chain and the approvals' decision seals",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dirs, err := datadir.Resolve(os.Getenv)
@@ -59,7 +60,7 @@ func auditVerify(data string, out io.Writer) error {
 	fmt.Fprintf(out, "audit chain intact: %d records in %d month file(s)\n", len(checked.Records), len(files))
 	key, err := audit.OpenExistingDigester(dir)
 	if errors.Is(err, audit.ErrNoDigestKey) {
-		fmt.Fprintln(out, "approvals: no digest key, so no owner-session decision to verify")
+		fmt.Fprintln(out, "approvals: no digest key, so no sealed decision to verify")
 		return nil
 	}
 	if err != nil {
@@ -69,7 +70,7 @@ func auditVerify(data string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "approvals: %d owner-session decision(s) verified, %d legacy (pre-cutover, accepted)\n", len(report.Verified), len(report.Legacy))
+	fmt.Fprintf(out, "approvals: %d sealed decision(s) verified, %d legacy (pre-cutover, accepted)\n", len(report.Verified), len(report.Legacy))
 	for _, id := range report.Legacy {
 		fmt.Fprintf(out, "  legacy: %s\n", id)
 	}

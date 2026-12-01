@@ -130,7 +130,7 @@ func TestGrantOnProtectedTargetIsMarked(t *testing.T) {
 		t.Fatalf("asking: %v", err)
 	}
 	// Out of band: the owner approves it on the console (owner session).
-	if _, err := broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}, ownerConsole); err != nil {
+	if _, err := broker.DecideAs(asOwner(), coded.Approval.ID, ApprovalDecisionArgs{Approve: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Execute(ctx, unlabeled); err != nil || backend.stopped != "web" {

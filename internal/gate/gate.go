@@ -6,8 +6,8 @@
 // process globals (SetPolicyDecisionPoint, SetEnforcement, SetBroker,
 // SetBrakes, SetRateLimiter, SetNotifier) are fields of an explicit Gate
 // built by New, and every gated lane calls Gate.Begin. Passkey approvals are
-// gone (decision 0.1): an out-of-band decision is verified by the owner's
-// signed-in console session instead (OwnerSessionVerifier).
+// gone: an out-of-band decision is made by a principal holding
+// cerberus.approve and verified by its sealed grant proof (GrantVerifier).
 package gate
 
 import (
@@ -295,7 +295,7 @@ func (g *Gate) enforceDecision(ctx context.Context, call *Call, spec Spec, req p
 			return g.confirmOnCall(ctx, call, spec, req, res)
 		}
 		if spec.OwnerAuthorized {
-			// The owner's approval, which the lane asks for next (Call.OwnerApproval), meets
+			// The owner-operation step, which the lane takes next (Call.OwnerApproval), meets
 			// this approve too: one approval, not a second one beside it.
 			call.policyApprove = &res
 			return nil
@@ -444,7 +444,7 @@ func consumeRefusal(args opArgs, id string, a approval.Approval, err error) erro
 			redact.Guidance("approval %s is for %s %s, not this operation; nothing ran", a.ID, a.Connector, a.Operation))
 	case errors.Is(err, approval.ErrWeakerChannel):
 		return codedError(args, CodeApprovalRequired,
-			redact.Guidance("approval %s was met on %s, and this call now needs out-of-band approval by the owner on the console; nothing ran. Retry without the approval id to ask for one", a.ID, a.Channel))
+			redact.Guidance("approval %s was met on %s, and this call now needs an out-of-band approval by a principal holding cerberus.approve; nothing ran. Retry without the approval id to ask for one", a.ID, a.Channel))
 	case errors.Is(err, approval.ErrOtherPrincipal):
 		return codedError(args, CodeApprovalRequired,
 			redact.Guidance("approval %s belongs to another caller (it was asked for by %s over %s); nothing ran. Retry without the approval id to ask for your own", a.ID, a.Principal.Kind, a.Principal.Via))
@@ -458,7 +458,7 @@ func consumeRefusal(args opArgs, id string, a approval.Approval, err error) erro
 			redact.Guidance("there is no approval %s; retry without it to ask for one", id))
 	case errors.Is(err, approval.ErrNoPresence):
 		return codedError(args, CodeApprovalRequired,
-			redact.Guidance("approval %s was not approved by the owner signed in to the console, so it carries no verification this Cerberus accepts; nothing ran", a.ID))
+			redact.Guidance("approval %s was not approved by a principal holding cerberus.approve with a sealed decision, so it carries no verification this Cerberus accepts; nothing ran", a.ID))
 	}
 	return codedError(args, CodeAuditUnavailable, err)
 }
@@ -546,7 +546,7 @@ func approvalPendingError(args opArgs, a approval.Approval) error {
 		grant = fmt.Sprintf("; it is a %s grant, good for %s once approved", a.Scope, a.TTL)
 	}
 	err := codedError(args, CodeApprovalPending,
-		redact.Guidance("%s %s needs approval (%s, rule %s): approval %s is pending until %s%s; %s, signed in as the owner, then retry with the approval id",
+		redact.Guidance("%s %s needs approval (%s, rule %s): approval %s is pending until %s%s; %s, then retry with the approval id",
 			args.Connector, args.Operation, a.Channel, a.Rule, a.ID, a.ExpiresAt.UTC().Format(time.RFC3339), grant, ApproveWith(a)))
 	var coded *Error
 	if errors.As(err, &coded) {
@@ -576,19 +576,18 @@ func decidingRule(res policy.Result) string {
 }
 
 // approvalReference is the ApprovalRef of a. The old build added a
-// passkey-setup hint for an out-of-band approval; with passkeys gone
-// (decision 0.1) there is nothing to set up.
+// passkey-setup hint for an out-of-band approval; with passkeys gone there is
+// nothing to set up.
 func approvalReference(a approval.Approval) *ApprovalRef {
 	return &ApprovalRef{ID: a.ID, ExpiresAt: a.ExpiresAt, ApproveWith: ApproveWith(a), Channel: a.Channel}
 }
 
-// ApproveWith is where a is decided, for a caller told to wait for it: the owner signed in to
-// the console, on its approvals page (decision 0.1). The old build's value,
-// approval.Approval.ApproveWith, named `cerberus approvals approve <id>`, a verb this build does
-// not carry; internal/approval is shared with main, so the value is replaced here. Tachyon and
-// tether sysop display approve_with (or pass the body through) and do not parse it.
+// ApproveWith is how a is decided, for a caller told to wait for it: by any principal holding
+// cerberus.approve, on any surface. internal/approval is shared with main, so its
+// approval.Approval.ApproveWith is replaced here. Tachyon and tether sysop display approve_with
+// (or pass the body through) and do not parse it.
 func ApproveWith(a approval.Approval) string {
-	return "approve it on the console: " + ConsoleApprovalLink(a.ID)
+	return "a principal holding " + ApproveScope + " approves it: `cerberus approvals approve " + a.ID + "`, or on the console: " + ConsoleApprovalLink(a.ID)
 }
 
 // ConsoleApprovalLink is the console's deep link to one approval, the console contract's

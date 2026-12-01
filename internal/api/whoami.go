@@ -33,8 +33,8 @@ type WhoAmIIdentity struct {
 	Session  string   `json:"session,omitempty"`
 	TokenID  string   `json:"token_id,omitempty"`
 	Parent   string   `json:"parent,omitempty"`
-	// Console is api.IsConsolePerson: the owner signed in to the console, the only caller who
-	// approves (decision 0.1).
+	// Console is api.IsConsolePerson: a person signed in to the console. It is a label; who may
+	// approve is the scopes (cerberus.approve).
 	Console bool `json:"console"`
 }
 

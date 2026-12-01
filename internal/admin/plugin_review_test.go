@@ -90,7 +90,7 @@ func TestTheOwnerInstallsAPluginByTypingItsID(t *testing.T) {
 		t.Fatalf("install: %v (plan %v)", err, shown)
 	}
 	digest := res.Review.BundleDigest
-	if res.Kind != admin.ReviewInstall || res.Proof != "typed" || !strings.HasPrefix(digest, "sha256:") {
+	if res.Kind != admin.ReviewInstall || !strings.HasPrefix(res.Proof, "grant:") || !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("result %+v", res)
 	}
 	want := filepath.Join(l.root, "plugins", "fresh", strings.TrimPrefix(digest, "sha256:"))

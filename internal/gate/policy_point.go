@@ -123,8 +123,8 @@ func (g *Gate) RecordEnforcementChange(ctx context.Context, before, after policy
 }
 
 // OwnerPolicyArgs authorize a policy change through the serving Cerberus: the acknowledgment
-// (old's typed phrase at the CLI) and, from any caller but the owner on the console, the owner's
-// out-of-band approval.
+// (old's typed phrase at the CLI) and, from a caller not holding cerberus.approve, an out-of-band
+// approval a principal holding it decided.
 type OwnerPolicyArgs struct {
 	Acknowledged bool
 	ApprovalID   string
@@ -139,12 +139,12 @@ type OwnerPolicyArgs struct {
 // ApplyOwnerPolicy is ApplyPolicy for the serving Cerberus's policy routes (slice 7d): `cerberus
 // policy apply`, `policy enforce`, `posture set` and `posture reset` from the CLI or the console.
 // Old applied policy only in-process, after a person typed the confirmation on a terminal
-// (Decision 10). No caller is a person at a terminal under decision 0.1, so the authority is the
-// owner's, as for secrets set and the brakes: the record is old's (policy apply, effect admin,
-// acknowledged, target policy.snapshot, config {hash, flips}, the enforcement and the snapshot),
-// written before anything changes; then the owner signed in on the console applies directly, and
-// any other caller but an MCP client names the owner's out-of-band approval, bound to the
-// snapshot's hash. Where policy also asks to approve the change, that one approval meets it.
+// (Decision 10). It is an owner operation, as secrets set and the brakes: the record is old's
+// (policy apply, effect admin, acknowledged, target policy.snapshot, config {hash, flips}, the
+// enforcement and the snapshot), written before anything changes; then a caller holding
+// cerberus.approve applies directly, and any other caller names an out-of-band approval a
+// principal holding it decided, bound to the snapshot's hash. Where policy also asks to approve
+// the change, that one step meets it.
 func (g *Gate) ApplyOwnerPolicy(ctx context.Context, store policy.Store, file policy.File, flips int, args OwnerPolicyArgs) (_ string, proof string, retErr error) {
 	data, err := policy.Encode(file)
 	if err != nil {
@@ -165,14 +165,11 @@ func (g *Gate) ApplyOwnerPolicy(ctx context.Context, store policy.Store, file po
 		return "", "", err
 	}
 	defer func() { call.Finish(retErr) }()
-	proof = "console"
-	if !ConsolePerson(ctx) || args.ApprovalID != "" || call.PolicyApproves() {
-		tgt, _ := AuditTarget(spec)
-		if proof, err = call.OwnerApproval(ctx, OwnerApprovalRequest{Connector: "policy", Operation: "apply", Target: tgt,
-			ArgsDigest: g.sink.Digest(spec.Config), ApprovalID: args.ApprovalID, What: args.What,
-			Rule: "policy.apply", Reason: "policy and the posture are changed by the owner on the console"}); err != nil {
-			return "", "", err
-		}
+	tgt, _ := AuditTarget(spec)
+	if proof, err = call.OwnerApproval(ctx, OwnerApprovalRequest{Connector: "policy", Operation: "apply", Target: tgt,
+		ArgsDigest: g.sink.Digest(spec.Config), ApprovalID: args.ApprovalID, What: args.What,
+		Rule: "policy.apply", Reason: "policy and the posture are changed by a holder of " + ApproveScope + " or with their approval"}); err != nil {
+		return "", "", err
 	}
 	restore := func() {}
 	if args.Prepare != nil {

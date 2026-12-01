@@ -17,7 +17,7 @@ import (
 // socket_server.go handleApprovals on main) with the old bodies: the list as gate.ApprovalList,
 // one approval and every decision's answer as approval.Approval. Errors use the flat body, with
 // the old statuses (gate.ApprovalErrorStatus). The passkey routes (/approvals/keys, challenge)
-// are gone with passkeys (decision 0.1).
+// are gone with passkeys.
 
 // broker is the gate's approvals broker, or false after answering that there is none.
 func (a *API) broker(w http.ResponseWriter) (*gate.Broker, bool) {
@@ -51,14 +51,13 @@ func (a *API) approvalGet(w http.ResponseWriter, r *http.Request) {
 	writeScoped(GateContext(r.Context()), w, got)
 }
 
-// approvalDecide decides a pending approval as the owner's console session: personOnly has
-// already refused every other caller, and the owner session is what DecideAs puts on an
-// out-of-band approve as its proof.
+// approvalDecide decides a pending approval as the caller: the guard has checked
+// cerberus.approve, from any principal on any surface (MCP included), and DecideAs records the
+// caller's identity and seals an approve with it.
 func (a *API) approvalDecide(w http.ResponseWriter, r *http.Request) {
 	var args gate.ApprovalDecisionArgs
 	a.approvalAction(w, r, &args, func(b *gate.Broker, id string) (approval.Approval, error) {
-		p, _ := principalFrom(r)
-		return b.DecideAs(GateContext(r.Context()), id, args, gate.OwnerSession{ConsolePerson: IsConsolePerson(p), SessionID: p.SessionID})
+		return b.DecideAs(GateContext(r.Context()), id, args)
 	})
 }
 
@@ -114,7 +113,7 @@ func approvalErrorCode(err error, status int) string {
 	case errors.Is(err, approval.ErrNotBreakGlass):
 		return "not_break_glass"
 	case errors.Is(err, approval.ErrNoPresence):
-		return "owner_session_required"
+		return "approval_proof_required"
 	case status == http.StatusForbidden:
 		return "approver_refused"
 	}

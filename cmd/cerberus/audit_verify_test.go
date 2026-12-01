@@ -19,8 +19,9 @@ type acceptAll struct{}
 
 func (acceptAll) Verify(approval.Approval, approval.Decision) error { return nil }
 
-// `cerberus audit verify` passes a chain with a sealed owner-session decision, lists a
-// pre-cutover decision as legacy, and fails once a forged owner-session decision is appended.
+// `cerberus audit verify` passes a chain with a sealed grant decision and a sealed
+// owner-session decision (made before grant-based authority), lists a pre-cutover decision as
+// legacy, and fails once a forged decision of either kind is appended.
 func TestAuditVerifyChecksTheChainAndTheOwnerSessionSeals(t *testing.T) {
 	secrets.MockStoreForTests()
 	data := t.TempDir()
@@ -48,7 +49,14 @@ func TestAuditVerifyChecksTheChainAndTheOwnerSessionSeals(t *testing.T) {
 	v := gate.OwnerSessionVerifier{Key: sink}
 
 	genuine := request("hmac-sha256:01")
-	if _, err = store.Decide(genuine.ID, approval.Decision{Approve: true, By: web, KeyFingerprint: marker, Assertion: v.Seal(genuine, marker, time.Now())}, v); err != nil {
+	if _, err = store.Decide(genuine.ID, approval.Decision{Approve: true, By: web, KeyFingerprint: marker, Assertion: v.SealOwnerSession(genuine, marker, time.Now())}, v); err != nil {
+		t.Fatal(err)
+	}
+	key := audit.Principal{Kind: "agent", Via: "api", Subject: "key:k_approver", Scopes: []string{gate.ApproveScope}}
+	granted := request("hmac-sha256:04")
+	grantDecision := approval.Decision{Approve: true, By: key, KeyFingerprint: gate.GrantProof("key:k_approver")}
+	grantDecision.Assertion = v.Seal(granted, grantDecision, time.Now())
+	if _, err = store.Decide(granted.ID, grantDecision, v); err != nil {
 		t.Fatal(err)
 	}
 	legacy := request("hmac-sha256:02")
@@ -59,7 +67,7 @@ func TestAuditVerifyChecksTheChainAndTheOwnerSessionSeals(t *testing.T) {
 	if err = auditVerify(data, &out); err != nil {
 		t.Fatalf("a clean store: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "audit chain intact") || !strings.Contains(out.String(), "1 owner-session decision(s) verified, 1 legacy") || !strings.Contains(out.String(), "legacy: "+legacy.ID) {
+	if !strings.Contains(out.String(), "audit chain intact") || !strings.Contains(out.String(), "2 sealed decision(s) verified, 1 legacy") || !strings.Contains(out.String(), "legacy: "+legacy.ID) {
 		t.Fatalf("report:\n%s", out.String())
 	}
 
@@ -68,9 +76,14 @@ func TestAuditVerifyChecksTheChainAndTheOwnerSessionSeals(t *testing.T) {
 	if _, err = store.Decide(forged.ID, approval.Decision{Approve: true, By: web, KeyFingerprint: marker, Assertion: fake}, acceptAll{}); err != nil {
 		t.Fatal(err)
 	}
+	forgedGrant := request("hmac-sha256:05")
+	fakeV2, _ := json.Marshal(map[string]any{"v": 2, "t": time.Now().UnixNano(), "scope": gate.ApproveScope, "mac": "hmac-sha256:" + strings.Repeat("0", 64)})
+	if _, err = store.Decide(forgedGrant.ID, approval.Decision{Approve: true, By: key, KeyFingerprint: gate.GrantProof("key:k_approver"), Assertion: fakeV2}, acceptAll{}); err != nil {
+		t.Fatal(err)
+	}
 	out.Reset()
 	err = auditVerify(data, &out)
-	if err == nil || !strings.Contains(err.Error(), forged.ID) {
+	if err == nil || !strings.Contains(err.Error(), forged.ID) || !strings.Contains(err.Error(), forgedGrant.ID) {
 		t.Fatalf("a forged decision passed: %v\n%s", err, out.String())
 	}
 }

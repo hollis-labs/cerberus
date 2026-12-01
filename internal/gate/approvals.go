@@ -16,15 +16,18 @@ import (
 // in-process CLI has none, so it meets only tty_confirm itself (D3).
 //
 // Out-of-band decisions are verified by an approval.PresenceVerifier. The
-// old build's was the passkey service; passkeys are dropped (decision 0.1)
-// and the default here is OwnerSessionVerifier: an out-of-band decision
-// counts only when it was made by the owner signed in to the console
-// (DecideAs with an OwnerSession), sealed with the audit sink's digest key.
+// old build's was the passkey service; passkeys are dropped and the default
+// here is GrantVerifier: an out-of-band decision counts only when it was
+// made by a principal holding ApproveScope (DecideAs), sealed with its
+// identity under the audit sink's digest key.
 type Broker struct {
 	store    *approval.Store
 	sink     audit.Sink
 	logger   *slog.Logger
 	verifier approval.PresenceVerifier
+	// noSelfApproval is cerberus.approvals.allow_self_approval: false. The
+	// zero value allows self-approval, the default.
+	noSelfApproval bool
 }
 
 // NewBroker opens the store in dir. What the fold found wrong is logged,
@@ -37,7 +40,7 @@ func NewBroker(sink audit.Sink, dir string) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Broker{store: store, sink: sink, logger: slog.Default(), verifier: OwnerSessionVerifier{Key: sink}}
+	b := &Broker{store: store, sink: sink, logger: slog.Default(), verifier: GrantVerifier{Key: sink}}
 	for _, p := range store.Problems {
 		b.logger.Warn("approvals.store_problem", "problem", p)
 	}
@@ -45,12 +48,21 @@ func NewBroker(sink audit.Sink, dir string) (*Broker, error) {
 }
 
 // SetVerifier replaces the out-of-band proof check (nil keeps the current
-// one). Tests use it; the daemon keeps the default OwnerSessionVerifier.
+// one). Tests use it; the daemon keeps the default GrantVerifier.
 func (b *Broker) SetVerifier(v approval.PresenceVerifier) {
 	if v != nil {
 		b.verifier = v
 	}
 }
+
+// SetAllowSelfApproval is cerberus.approvals.allow_self_approval (default
+// true): false refuses an approve by the identity that asked (checkDecider),
+// and makes an owner operation's caller holding ApproveScope ask another
+// principal rather than meet the step itself (OwnerApproval).
+func (b *Broker) SetAllowSelfApproval(allow bool) { b.noSelfApproval = !allow }
+
+// AllowsSelfApproval reports cerberus.approvals.allow_self_approval.
+func (b *Broker) AllowsSelfApproval() bool { return b == nil || !b.noSelfApproval }
 
 // List is every approval, newest first; Get is one.
 func (b *Broker) List() []approval.Approval { return b.store.List() }
@@ -81,7 +93,7 @@ func (b *Broker) request(ctx context.Context, intent audit.Record, res policy.Re
 }
 
 // Decide records a decision, verifying an out-of-band one's proof (for the
-// default verifier, the owner-session marker DecideAs sets).
+// default verifier, the grant proof and seal DecideAs sets).
 func (b *Broker) Decide(ctx context.Context, id string, d approval.Decision) (approval.Approval, error) {
 	a, err := b.store.Decide(id, d, b.verifier)
 	if err != nil {

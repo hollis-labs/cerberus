@@ -53,24 +53,32 @@ func call(t *testing.T, method, url, key string) (int, string) {
 }
 
 // With identity and auth in enforce mode: no key is 401, a read key reads the legacy routes
-// and nothing else, a key cannot be minted with approve or a wildcard covering it, and a key
-// never reaches the approve routes.
+// and nothing else (the approve routes need cerberus.approve), and a key is minted with the
+// scopes asked for, approve and the wildcards covering it included: such a key, a key the owner
+// mints over HTTP, and a token minted from the owner's session all reach the approve routes.
 func TestAuthEnforcedEndToEnd(t *testing.T) {
 	s := newSandbox(t, "httphost: { addr: \"127.0.0.1:0\", allowed_hosts: [ops.example.test] }\n"+
 		"identity: { allowed_origins: [\"https://console.example.test\"] }\n")
 	if code, out := runWithStdin(t, s, "correct horse battery staple\n", "identity", "setup", "--username", "owner", "--display-name", "Owner"); code != 0 {
 		t.Fatalf("identity setup: %d %s", code, out)
 	}
-	for _, scope := range []string{"*", "cerberus.*", "cerberus.approve"} {
-		out := filepath.Join(t.TempDir(), "refused.key")
-		code, msg := runWithStdin(t, s, "", "identity", "key", "create", "--name", "bad", "--scope", scope, "--out", out)
-		if code == 0 || !strings.Contains(msg, "cerberus.approve") {
-			t.Fatalf("key create --scope %s: %d %s, want a refusal naming cerberus.approve", scope, code, msg)
+	var approverFile string
+	for i, scope := range []string{"*", "cerberus.*", "cerberus.approve"} {
+		out := filepath.Join(t.TempDir(), "approver.key")
+		code, msg := runWithStdin(t, s, "", "identity", "key", "create", "--name", fmt.Sprintf("approver-%d", i), "--scope", scope, "--out", out)
+		if code != 0 {
+			t.Fatalf("key create --scope %s: %d %s", scope, code, msg)
 		}
-		if _, err := os.Stat(out); err == nil {
-			t.Fatalf("a refused key create wrote %s", out)
+		if _, err := os.Stat(out); err != nil {
+			t.Fatalf("key create --scope %s wrote no key: %v", scope, err)
 		}
+		approverFile = out
 	}
+	approverRaw, err := os.ReadFile(approverFile) //nolint:gosec // the test's temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	approverKey := strings.TrimSpace(string(approverRaw))
 	keyFile := filepath.Join(t.TempDir(), "reader.key")
 	if code, out := runWithStdin(t, s, "", "identity", "key", "create", "--name", "reader", "--scope", "cerberus.read", "--out", keyFile); code != 0 {
 		t.Fatalf("key create: %d %s", code, out)
@@ -114,8 +122,12 @@ func TestAuthEnforcedEndToEnd(t *testing.T) {
 	if code, body := call(t, "POST", base+"/api/resources/web/reload", key); code != 403 {
 		t.Fatalf("read key on a verb: %d %s, want 403", code, body)
 	}
-	if code, body := call(t, "POST", base+"/api/approvals/a1/decide", key); code != 403 {
+	if code, body := call(t, "POST", base+"/api/approvals/a1/decide", key); code != 403 || !strings.Contains(body, "scope_required") {
 		t.Fatalf("read key on approve: %d %s, want 403", code, body)
+	}
+	// A key holding approve reaches the handler, which in observe mode holds no approvals.
+	if code, body := call(t, "POST", base+"/api/approvals/a1/decide", approverKey); code != 503 || !strings.Contains(body, "approvals_unavailable") {
+		t.Fatalf("a key holding approve on approve: %d %s, want the handler (503 approvals_unavailable in observe mode)", code, body)
 	}
 	if code, body := call(t, "GET", base+"/api/not-a-route", key); code != 403 || !strings.Contains(body, "route_not_mapped") {
 		t.Fatalf("an undeclared route: %d %s, want 403 route_not_mapped", code, body)
@@ -124,7 +136,7 @@ func TestAuthEnforcedEndToEnd(t *testing.T) {
 		t.Fatalf("/healthz stays public: %d %s", code, body)
 	}
 
-	// The owner, signed in, cannot mint a key holding approve over HTTP either.
+	// The owner, signed in, mints a key holding approve over HTTP too.
 	jar, _ := cookiejar.New(nil)
 	owner := &http.Client{Jar: jar}
 	login, _ := http.NewRequest("POST", base+"/api/login", strings.NewReader(`{"username":"owner","password":"correct horse battery staple"}`)) //nolint:noctx // loopback child
@@ -150,13 +162,13 @@ func TestAuthEnforcedEndToEnd(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		if resp.StatusCode != 403 || !strings.Contains(string(b), "scope_not_grantable") {
+		if resp.StatusCode/100 != 2 {
 			t.Fatalf("owner minting %s: %d %s", scopes, resp.StatusCode, b)
 		}
 	}
 
-	// Approve is the owner's console session itself: it reaches the handler (501 until slice 6),
-	// but a JWT minted from that session at /api/token is refused, though it names the owner.
+	// The owner's console session holds approve and reaches the handler; so does a JWT minted
+	// from that session at /api/token, which carries the owner's scopes.
 	cookiePost := func(path, body string) (int, string) {
 		req, _ := http.NewRequest("POST", base+path, strings.NewReader(body)) //nolint:noctx // loopback child
 		req.Header.Set("Content-Type", "application/json")
@@ -181,8 +193,8 @@ func TestAuthEnforcedEndToEnd(t *testing.T) {
 	if code != 200 || json.Unmarshal([]byte(body), &minted) != nil || minted.Token == "" {
 		t.Fatalf("owner mints a token: %d %s", code, body)
 	}
-	if code, body := call(t, "POST", base+"/api/approvals/a1/decide", minted.Token); code != 403 || !strings.Contains(body, "user_required") {
-		t.Fatalf("a token minted from the owner's session on approve: %d %s, want 403 user_required", code, body)
+	if code, body := call(t, "POST", base+"/api/approvals/a1/decide", minted.Token); code != 503 || !strings.Contains(body, "approvals_unavailable") {
+		t.Fatalf("a token minted from the owner's session on approve: %d %s, want the handler", code, body)
 	}
 }
 
@@ -299,16 +311,17 @@ func TestCLIReadsOverHTTPWithItsKeyFile(t *testing.T) {
 		t.Fatalf("key create: %d %s", code, out)
 	}
 	// The name sets the channel (CW-20261115-0066): a second live cerberus-cli key is refused,
-	// naming the live one, and a cerberus-mcp key holding more than read, operate and admin too.
+	// naming the live one; the name limits no scope, so a cerberus-mcp key may hold any.
 	second := filepath.Join(t.TempDir(), "second.key")
 	if code, out := runWithStdin(t, s, "", "identity", "key", "create", "--name", "cerberus-cli", "--scope", "cerberus.read", "--out", second); code == 0 || !strings.Contains(out, "a live key named cerberus-cli already exists (k_") {
 		t.Fatalf("a second cerberus-cli key: %d %s", code, out)
 	}
-	if code, out := runWithStdin(t, s, "", "identity", "key", "create", "--name", "cerberus-mcp", "--scope", "cerberus.read,identity.admin", "--out", second); code == 0 || !strings.Contains(out, `not "identity.admin"`) {
-		t.Fatalf("a cerberus-mcp key with identity.admin: %d %s", code, out)
-	}
 	if _, err := os.Stat(second); err == nil {
 		t.Fatal("a refused key create wrote its key file")
+	}
+	mcpKey := filepath.Join(t.TempDir(), "mcp.key")
+	if code, out := runWithStdin(t, s, "", "identity", "key", "create", "--name", "cerberus-mcp", "--scope", "cerberus.read,cerberus.approve", "--out", mcpKey); code != 0 {
+		t.Fatalf("a cerberus-mcp key with approve: %d %s", code, out)
 	}
 	cmd, base, log := start(t, s)
 	defer stopServe(t, cmd, log)

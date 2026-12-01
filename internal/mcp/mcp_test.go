@@ -271,7 +271,8 @@ func TestLocalPrincipalStopsAtTheGateAndCannotApprove(t *testing.T) {
 		Kind: libauth.KindOperator, Scopes: stdioScopes})
 	err := backend.Do(local, "POST", "/approvals/"+refusal.Approval.ID+"/decide", map[string]any{"approve": true}, nil)
 	var r *cmcp.Refusal
-	if !errors.As(err, &r) || r.Status != 403 || r.Code != "user_required" {
+	// Without cerberus.approve among its scopes it cannot approve: a grant, not its surface.
+	if !errors.As(err, &r) || r.Status != 403 || r.Code != "approver_refused" {
 		t.Fatalf("the local principal approving: %v", err)
 	}
 }

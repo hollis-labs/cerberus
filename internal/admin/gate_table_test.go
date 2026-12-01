@@ -97,7 +97,7 @@ func TestAdminWritesAreGated(t *testing.T) {
 			if c.Write.Name == approvertest.PluginUpgrade {
 				want = admin.ReviewUpgrade
 			}
-			if res.Kind != want || res.Proof != "typed" || res.State.ID != id {
+			if res.Kind != want || !strings.HasPrefix(res.Proof, "grant:") || res.State.ID != id {
 				t.Fatalf("the %s ran as %+v", c.Write.Name, res)
 			}
 			return approvertest.AdminAnswer{Ran: true}

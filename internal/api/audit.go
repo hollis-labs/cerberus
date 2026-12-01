@@ -17,10 +17,9 @@ import (
 //	POST /api/audit/reanchor/plan    {}                                    AuditReanchorPlan
 //	POST /api/audit/reanchor         {acknowledged, approval_id}           AuditReanchorResult
 //
-// They need cerberus.admin, and they are the owner's: the owner signed in on the console, or a
-// key naming with approval_id the out-of-band approval its first call opened (409
-// approval_pending, the approval under details) once the owner approved it there. An MCP client
-// is refused 428 approval_required. A write without acknowledged is 409
+// They need cerberus.admin, and they are owner operations: a caller holding cerberus.approve does it directly; any other caller names with approval_id the
+// out-of-band approval its first call opened (409 approval_pending, the approval under details)
+// once a principal holding cerberus.approve approved it. MCP callers follow the same rules. A write without acknowledged is 409
 // acknowledgment_required. Observe mode keeps no chain: 503 audit_unavailable.
 
 func (a *API) auditRoutes() []Route {

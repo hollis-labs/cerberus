@@ -24,9 +24,9 @@ import (
 // every route answers 503 admin_unavailable.
 //
 // Plugin install, upgrade and install review (the old build's terminal-only plugin_review.go)
-// are served under the lead's ruling (a): the owner accepts, a person on the console typing the
-// plugin id, or a key naming with approval_id an out-of-band approval the owner decided on the
-// console (pluginReview). The old retired plugin_dir routes are not carried.
+// are owner operations: a caller holding cerberus.approve accepts (a person on the console also
+// typing the plugin id), or a caller names with approval_id an out-of-band approval a principal
+// holding it decided (pluginReview). The old retired plugin_dir routes are not carried.
 
 // pluginActions are the plugin lifecycle writes.
 var pluginActions = []string{"load", "unload", "reload", "uninstall"}
@@ -265,11 +265,11 @@ func (a *API) secretPresence(w http.ResponseWriter, r *http.Request) {
 // well-formed name is accepted, declared by an installed connector or not (a secret backend's
 // own credential is set before its plugin is installed). Body {value, acknowledged} with the
 // form's fields; recorded as secrets.set with config {name}, never the value. The answer is
-// SecretSetResult, or the plan for the plan form. Setting is the owner's (the lead's ruling (a)):
-// a person on the console, or a key naming with approval_id the out-of-band approval its first
-// call opened (409 approval_pending, the approval under details) once the owner approved it on
-// the console; the approval binds the value by its keyed digest. An MCP client is refused 428
-// approval_required. A write without acknowledged is 409 acknowledgment_required.
+// SecretSetResult, or the plan for the plan form. Setting is an owner operation:
+// a caller holding cerberus.approve does it directly; any other caller names with approval_id the
+// out-of-band approval its first call opened (409 approval_pending, the approval under details)
+// once a principal holding cerberus.approve approved it. MCP callers follow the same rules.
+// The approval binds the value by its keyed digest. A write without acknowledged is 409 acknowledgment_required.
 func (a *API) secretSet(form string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		svc, ok := a.adminLane(w)
@@ -395,10 +395,10 @@ func (a *API) pluginOperation(w http.ResponseWriter, r *http.Request) {
 // and /api/plugins/connectors/{id}/review, each [/plan|/confirm]: the install review. The body
 // is admin.ReviewRequest ({plugin_dir, dev, typed}; review takes no plugin_dir) with the form's
 // fields. The plan form answers the review as a plan (preview kind "review") and accepts
-// nothing. Accepting is the owner's: a person on the console with typed equal to the plugin
-// id; or a key naming with approval_id the out-of-band approval its first call opened (409
-// approval_pending, the approval under details) once the owner approved it on the console.
-// An MCP client is refused 428 approval_required. A plugin already matching its review is
+// nothing. Accepting is an owner operation: a caller holding cerberus.approve does it directly; any other caller names with approval_id the
+// out-of-band approval its first call opened (409 approval_pending, the approval under details)
+// once a principal holding cerberus.approve approved it. MCP callers follow the same rules.
+// A person on the console also types the plugin id. A plugin already matching its review is
 // 409 nothing_to_review.
 func (a *API) pluginReview(kind, form string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

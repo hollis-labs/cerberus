@@ -28,13 +28,13 @@ import (
 // entry, with its review, accepted_at and bundle_digest, into plugin-connectors.json under the
 // old lock with an atomic 0600 rename. The intent record carries the review (audit.PluginReview).
 //
-// What changed is who accepts (the lead's ruling (a) on decision 0.1). The old build took the
-// typed plugin id on the operator's terminal, in-process only. Here the owner accepts: a person
-// on the console, typing the plugin id; or an operator's key at the CLI naming, with
-// approval_id, an out-of-band approval the owner decided on the console (its owner-session
-// seal verified on consume). A key without one is answered approval_pending with the approval
-// it opened, bound to the review's plan by its hash; an MCP client is refused (428). There is
-// no local-trust, in-process or --yes path.
+// What changed is who accepts. The old build took the typed plugin id on the operator's
+// terminal, in-process only. Here accepting is an owner operation, decided by grant on any
+// surface: a caller holding cerberus.approve accepts directly; any other caller names, with
+// approval_id, an out-of-band approval a principal holding it decided (its grant seal verified
+// on consume). A caller without either is answered approval_pending with the approval it
+// opened, bound to the review's plan by its hash. A person on the console also types the
+// plugin id, as a confirmation. There is no in-process or --yes path.
 
 // Review kinds, recorded as the audit operation.
 const (
@@ -61,7 +61,8 @@ type ReviewResult struct {
 	Review       pluginhost.Review `json:"review"`
 	Changes      []string          `json:"changes,omitempty"`
 	PolicyChange []string          `json:"policy_change,omitempty"`
-	// Proof is what authorized it: "typed" (a person on the console) or "approval:<id>".
+	// Proof is what authorized it: "grant:<digest>" (a caller holding cerberus.approve) or
+	// "approval:<id>".
 	Proof string      `json:"proof"`
 	State PluginState `json:"state"`
 	// Warning is set when the review was accepted but the lane could not reload the plugin.
@@ -197,21 +198,22 @@ func (p *Plugins) prepareInstall(ctx context.Context, source string, dev bool) (
 }
 
 // pluginSource is the directory an install reads for this caller. Staging a bundle reads,
-// digests and copies the directory before anyone accepts anything, so only the owner on the
-// console and the CLI (the old build's terminal-only install) name any directory. Every
-// other caller (an API key, an MCP client) is held to the transfer root, as a connector
-// operation's local path is: it cannot make Cerberus read a directory outside it.
+// digests and copies the directory before anyone accepts anything, so only the CLI (the old
+// build's terminal-only install, the cerberus-cli channel) and a caller holding
+// cerberus.approve name any directory. Every other caller (a plain admin key, an MCP client
+// without it) is held to the transfer root, as a connector operation's local path is: it cannot
+// make Cerberus read a directory outside it.
 func (p *Plugins) pluginSource(ctx context.Context, source string) (string, error) {
 	who, _ := gate.PrincipalFrom(ctx)
-	if gate.ConsolePerson(ctx) || (who.Kind == gate.PrincipalAgent && who.Via == gate.ViaCLI) {
+	if (who.Kind == gate.PrincipalAgent && who.Via == gate.ViaCLI) || gate.CanApprove(gate.AuditPrincipal(ctx)) {
 		return source, nil
 	}
 	root := p.s.o.Paths.Transfers()
 	resolved, err := ConfineToRoot(root, source)
 	if err != nil {
 		return "", InputError{redact.GuidanceWrap(err,
-			"plugin_dir from %s is read only under the transfer root %s; put the plugin bundle there, or install it from the console or the CLI",
-			callerWords(audit.Principal{Kind: string(who.Kind), Via: who.Via}), root)}
+			"plugin_dir from %s is read only under the transfer root %s; put the plugin bundle there, or install it from the CLI or as a caller holding %s",
+			callerWords(audit.Principal{Kind: string(who.Kind), Via: who.Via}), root, gate.ApproveScope)}
 	}
 	return resolved, nil
 }
@@ -403,7 +405,7 @@ func (p *Plugins) acceptReview(ctx context.Context, r *pendingReview, typed stri
 	ctx, scope := redact.EnsureScope(ctx)
 	defer func() { retErr = scopeError(scope, retErr) }()
 	person := gate.ConsolePerson(ctx)
-	typedOK := person && strings.TrimSpace(typed) == r.review.ID
+	typedOK := strings.TrimSpace(typed) == r.review.ID
 	spec := p.reviewSpec(r, typedOK, opts)
 	call, err := p.gate.Begin(ctx, spec)
 	if err != nil {
@@ -416,7 +418,7 @@ func (p *Plugins) acceptReview(ctx context.Context, r *pendingReview, typed stri
 		p.discard(r)
 		return ReviewResult{}, shown, planErr
 	}
-	proof, err := p.reviewProof(ctx, call, r, spec, typed, typedOK, person, opts.ApprovalID)
+	proof, err := p.reviewProof(ctx, call, r, spec, typed, person, opts.ApprovalID)
 	if err != nil {
 		call.Finish(err)
 		p.discard(r)
@@ -431,18 +433,14 @@ func (p *Plugins) acceptReview(ctx context.Context, r *pendingReview, typed stri
 	return out, nil, nil
 }
 
-// reviewProof is what authorizes accepting: a person on the console typing the plugin id, or
-// the owner's out-of-band approval named by approvalID (asked for when none is named). An MCP
-// client, local trust and an in-process caller have neither. Where policy also asks to approve
-// the review, only the owner's approval meets both (call.PolicyApproves): the typed id is not
-// an approval.
-func (p *Plugins) reviewProof(ctx context.Context, call *gate.Call, r *pendingReview, spec gate.Spec, typed string, typedOK, person bool, approvalID string) (string, error) {
+// reviewProof is what authorizes accepting: the owner-operation step (gate.Call.OwnerApproval).
+// A caller holding cerberus.approve accepts directly; any other caller names an out-of-band
+// approval a principal holding it decided (asked for when none is named). A person on the
+// console types the plugin id first, as a confirmation of what they accept; it is not the
+// authority. Where policy also asks to approve the review, that one step meets it.
+func (p *Plugins) reviewProof(ctx context.Context, call *gate.Call, r *pendingReview, spec gate.Spec, typed string, person bool, approvalID string) (string, error) {
 	id := r.review.ID
-	switch {
-	case call.PolicyApproves():
-	case typedOK:
-		return "typed", nil
-	case person && approvalID == "":
+	if person && approvalID == "" && strings.TrimSpace(typed) != id {
 		what := "installed"
 		if r.kind != ReviewInstall {
 			what = "accepted"
@@ -457,7 +455,7 @@ func (p *Plugins) reviewProof(ctx context.Context, call *gate.Call, r *pendingRe
 	tgt, _ := gate.AuditTarget(spec)
 	return call.OwnerApproval(ctx, gate.OwnerApprovalRequest{Connector: "plugin", Operation: r.kind, Target: tgt,
 		ArgsDigest: r.review.BundleDigest, ApprovalID: approvalID, What: fmt.Sprintf("a plugin %s of %s", r.kind, id),
-		Rule: "plugin." + r.kind, Reason: "a plugin is installed, upgraded or reviewed by the owner on the console", Plan: spec.Plan})
+		Rule: "plugin." + r.kind, Reason: "a plugin is installed, upgraded or reviewed by a holder of " + gate.ApproveScope + " or with their approval", Plan: spec.Plan})
 }
 
 // applyReview commits the reviewed bundle to the store, writes its entry, the suggested

@@ -96,7 +96,8 @@ type Caller struct {
 	Agent bool
 }
 
-// Callers are the two the table runs as: the owner signed in to the console, and an API key.
+// Callers are the two the table runs as: the owner signed in to the console (the owner role's
+// "*", so cerberus.approve), and an API key with read, operate and admin, not approve.
 func Callers() []Caller {
 	return []Caller{
 		{Name: "owner-session", Principal: libauth.Principal{Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", Scopes: []string{"*"}}},
@@ -194,11 +195,13 @@ func RunGate(t *testing.T, run func(t *testing.T, ctx context.Context, c Case) A
 // the ssh host and the issuing operation's target are production, so an agent's call there
 // needs the owner's approval, as for a resource verb.
 
-// A plugin install or upgrade is the owner's (the lead's ruling (a) on decision 0.1): the gate's
-// routing comes first (a plan request, a confirmed plan, the brakes), then the owner accepts. A
-// person on the console accepts by typing the plugin id, so their call runs as a person's does;
-// an API key needs the owner's out-of-band approval whatever the target, so its plain call asks
-// for one (409 approval_pending) and an approval id the owner never decided is 428.
+// A plugin install or upgrade is an owner operation: the gate's routing comes first (a plan
+// request, a confirmed plan, the brakes), then the caller holding cerberus.approve accepts
+// directly (the owner on the console, here, also typing the plugin id as a confirmation), so
+// their call runs as a person's does; an API key without approve needs an out-of-band approval
+// a principal holding it decided, whatever the target, so its plain call asks for one (409
+// approval_pending). An approval id nobody decided is 428 for either: a named approval is
+// consumed, never ignored.
 
 // AdminWrite is one admin-lane write: its name, the target id a freeze names to cover it,
 // whether that target is production, and whether the owner accepts it (a plugin review).
@@ -272,9 +275,12 @@ func AdminCases() []AdminCase {
 }
 
 // AdminGateWant is the old build's answer to c from who: GateWant's routing, enforced for an
-// agent only where the write's target is production; for a write the owner accepts, an agent's
-// call that passes the gate needs the owner's approval.
+// agent only where the write's target is production; for an owner operation, an agent's call
+// that passes the gate needs an approval, and an approval id named is consumed.
 func AdminGateWant(c AdminCase, who Caller) Want {
+	if c.Write.Owner && c.Kind == ApprovalID {
+		return Want{Status: http.StatusPreconditionRequired, Code: gate.CodeApprovalRequired}
+	}
 	if c.Write.Owner && who.Agent {
 		switch c.Kind {
 		case Plain, FreezeElsewhere:

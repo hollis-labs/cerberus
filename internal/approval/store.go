@@ -535,14 +535,22 @@ func SameRequester(asked, user audit.Principal) bool {
 	return asked.Session == "" || asked.Session == user.Session
 }
 
-// sameCaller reports whether two principals are the same verified caller:
-// the same token issuer and subject, or both unverified (M6). Every
+// sameCaller reports whether two principals are the same caller: the same
+// token issuer and subject (identity), or both without one (M6). Every
 // mcp-http caller is an agent over mcp_http with no session, so without
 // this one token holder's grant covered every other's calls, and a once
 // approval was anyone's who learned its id. The token id is not compared:
 // a token refreshed while its approval waits is the same caller.
+//
+// An approval asked for before callers carried their identity (no issuer,
+// no subject) but with a session is its session's: SameRequester compares
+// the session, which for those callers was the key or session id, so an
+// approval pending across the upgrade stays usable by its requester.
 func sameCaller(asked, user audit.Principal) bool {
-	return asked.Issuer == user.Issuer && asked.Subject == user.Subject
+	if asked.Issuer != user.Issuer {
+		return false
+	}
+	return asked.Subject == user.Subject || asked.Issuer == "" && asked.Subject == "" && asked.Session != ""
 }
 
 // Revoke withdraws an approved approval before it is used.

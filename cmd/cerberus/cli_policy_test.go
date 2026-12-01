@@ -87,7 +87,7 @@ func (s *policyServer) run(t *testing.T, terminal bool, stdin string, args ...st
 // The host-wide rows this build changes (api.HostWide), as main printed them and as this build
 // does, for the global posture secure and permissive.
 var hostWideSecure = map[string]string{
-	"  plugin install: review summary and a confirmation on a terminal\n": "  plugin install: the owner accepts the review on the console\n",
+	"  plugin install: review summary and a confirmation on a terminal\n": "  plugin install: a principal holding cerberus.approve accepts the review, or approves its acceptance\n",
 	"  mcp-http listen: loopback only\n":                                  "  MCP over HTTP: /mcp on the serving Cerberus, behind its auth guard\n",
 }
 
@@ -109,7 +109,7 @@ func TestPolicyAndPostureReadsMatchMain(t *testing.T) {
 			for old, now := range hostWideSecure {
 				want = strings.Replace(want, old, now, 1)
 			}
-			want = strings.Replace(want, `"now": "review summary and a confirmation on a terminal"`, `"now": "the owner accepts the review on the console"`, 1)
+			want = strings.Replace(want, `"now": "review summary and a confirmation on a terminal"`, `"now": "a principal holding cerberus.approve accepts the review, or approves its acceptance"`, 1)
 			want = strings.Replace(want, `"now": "loopback only",
       "switch": "mcp-http listen"`, `"now": "/mcp on the serving Cerberus, behind its auth guard",
       "switch": "MCP over HTTP"`, 1)
@@ -131,7 +131,7 @@ func collapse(s string) string {
 
 func TestPolicyReportMatchesMain(t *testing.T) {
 	s := newPolicyServer(t)
-	const oob = "out-of-band approval by the owner on the console"
+	const oob = "out-of-band approval by a principal holding cerberus.approve"
 	for args, name := range map[string]string{"policy report": "policy-report.txt", "policy report --scope principal=agent": "policy-report-agent.txt"} {
 		out, err := s.run(t, false, "", strings.Fields(args)...)
 		if err != nil {
@@ -185,7 +185,7 @@ func TestPostureSetMatchesMainAndIsTheOwners(t *testing.T) {
 	s := newPolicyServer(t)
 	want := golden(t, "posture-set-permissive.txt")
 	for old, now := range map[string]string{
-		"  plugin install: review summary and a confirmation on a terminal -> summary printed; --yes skips the confirmation\n": "  plugin install: the owner accepts the review on the console -> the same: the owner accepts the review on the console (decision 0.1)\n",
+		"  plugin install: review summary and a confirmation on a terminal -> summary printed; --yes skips the confirmation\n": "  plugin install: a principal holding cerberus.approve accepts the review, or approves its acceptance -> the same: accepted by grant, never by posture\n",
 		"  mcp-http listen: loopback only -> --insecure-listen allowed, with a warning and an audit record\n":                  "  MCP over HTTP: /mcp on the serving Cerberus, behind its auth guard -> the same: the posture does not open it\n",
 	} {
 		want = strings.Replace(want, old, now, 1)
@@ -198,10 +198,11 @@ func TestPostureSetMatchesMainAndIsTheOwners(t *testing.T) {
 		t.Fatalf("the preview:\n got:\n%s\nwant (main's, two host-wide rows as this build has them):\n%s\n%v", out, want, err)
 	}
 	*s.as = libauth.Principal{Verified: true, ID: api.LocalTrustID, Kind: libauth.KindOperator, Scopes: []string{api.ScopeAdmin}}
-	_, err = s.run(t, true, "posture c3fce88ed9dd\n", "posture", "set", "permissive")
-	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "--approval <id>") {
-		t.Fatalf("an MCP caller: %v", err)
+	// An MCP caller without cerberus.approve asks for an approval like any caller.
+	if out, err = s.run(t, true, "posture c3fce88ed9dd\n", "posture", "set", "permissive"); err != nil || !strings.Contains(out, "--approval apr_") {
+		t.Fatalf("an MCP caller: %v\n%s", err, out)
 	}
+	mcpAsked := s.onlyApproval(t)
 	*s.as = cliKey
 	out, err = s.run(t, true, "posture c3fce88ed9dd\n", "posture", "set", "permissive")
 	if err != nil || !strings.HasPrefix(out, want) || !strings.Contains(out, "then run this again with --approval apr_") {
@@ -210,7 +211,12 @@ func TestPostureSetMatchesMainAndIsTheOwners(t *testing.T) {
 	if s.store.CurrentPosture().Global != policy.PostureSecure {
 		t.Fatal("a pending approval changed the posture")
 	}
-	id := s.onlyApproval(t)
+	var id string
+	for _, a := range s.w.Broker.List() {
+		if a.ID != mcpAsked {
+			id = a.ID
+		}
+	}
 	s.ownerApproves(t, id)
 	out, err = s.run(t, false, "", "posture", "set", "permissive", "--approval", id)
 	if err != nil || !strings.Contains(out, "This will set the global posture to permissive. Approved by the owner as "+id+".\nApplied ") ||

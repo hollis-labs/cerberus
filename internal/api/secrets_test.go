@@ -38,16 +38,16 @@ func secretsAPI(t *testing.T, o gatetest.Options) *gatedAPI {
 	return &gatedAPI{h: a.Mux(), w: w}
 }
 
-// `cerberus secrets set`'s route is the owner's (the lead's ruling (a)). Under the baseline
-// policy a key's write is asked for the owner's approval (409 approval_pending, the approval under
-// details) and stores nothing while it is pending or decided by anyone but the owner; an MCP
-// client is refused 428 naming both owner paths and asks for nothing; a write without the
-// acknowledgment is refused before any approval is asked for. Once the owner approves on the
-// console, the key's retry naming it stores the value under service "cerberus", account
+// `cerberus secrets set` is an owner operation. Under the baseline policy a key without
+// cerberus.approve is asked for an approval (409 approval_pending, the approval under details)
+// and stores nothing while it is pending or until a principal holding approve decides it; an
+// MCP client without approve asks the same way; a write without the acknowledgment is refused
+// before any approval is asked for. Once the owner approves, the key's retry naming it stores
+// the value under service "cerberus", account
 // "<service>/<key>", for a name no installed connector declares (the bootstrap order: a
 // backend's credential before its plugin); another value, or another key, under the approval is
 // refused. The record is secrets.set, target the secret's name, and never holds the value.
-func TestAKeySetsASecretOnlyWithTheOwnersApproval(t *testing.T) {
+func TestAKeyWithoutApproveSetsASecretOnlyWithAnApproval(t *testing.T) {
 	g := secretsAPI(t, gatetest.Options{})
 	const value = "ksm-config-value-0123456789"
 	body := `{"value":"` + value + `","acknowledged":true}`
@@ -66,15 +66,16 @@ func TestAKeySetsASecretOnlyWithTheOwnersApproval(t *testing.T) {
 		t.Fatalf("plan form: %d %s", code, out)
 	}
 
-	code, out = g.call(t, localTrust, "POST", path, body)
-	wantCode(t, "an MCP client setting a secret", code, out, http.StatusPreconditionRequired, "approval_required")
-	if !strings.Contains(out, "on the console") || !strings.Contains(out, "--approval") {
-		t.Fatalf("the refusal does not name both owner paths: %s", out)
-	}
 	code, out = g.call(t, apiKey, "POST", path, `{"value":"`+value+`"}`)
 	wantCode(t, "a write without the acknowledgment", code, out, http.StatusConflict, "acknowledgment_required")
 	if len(g.w.Broker.List()) != 0 {
-		t.Fatal("an MCP client's or an unacknowledged write asked the owner for an approval")
+		t.Fatal("an unacknowledged write asked for an approval")
+	}
+	// An MCP client without cerberus.approve asks like any caller: no surface is refused.
+	code, out = g.call(t, localTrust, "POST", path, body)
+	wantCode(t, "an MCP client setting a secret", code, out, http.StatusConflict, "approval_pending")
+	if !strings.Contains(out, ScopeApprove) || !strings.Contains(out, "--approval") {
+		t.Fatalf("the refusal does not name the approve scope and the retry: %s", out)
 	}
 
 	id := g.pendingID(t, apiKey, "POST", path, body)
@@ -85,7 +86,7 @@ func TestAKeySetsASecretOnlyWithTheOwnersApproval(t *testing.T) {
 	code, out = g.call(t, apiKey, "POST", path, withApproval)
 	wantCode(t, "a key setting on a pending approval", code, out, http.StatusConflict, "approval_pending")
 	code, out = g.call(t, apiKey, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
-	wantCode(t, "a key approving its own write", code, out, http.StatusForbidden, "user_required")
+	wantCode(t, "a key without approve approving its own write", code, out, http.StatusForbidden, "approver_refused")
 	code, out = g.call(t, apiKey, "POST", path, withApproval)
 	wantCode(t, "a key setting on its own decision", code, out, http.StatusConflict, "approval_pending")
 	if stored() {
@@ -99,7 +100,7 @@ func TestAKeySetsASecretOnlyWithTheOwnersApproval(t *testing.T) {
 	code, out = g.call(t, apiKey, "POST", path, `{"value":"another","acknowledged":true,"approval_id":"`+id+`"}`)
 	wantCode(t, "another value under the approval", code, out, http.StatusConflict, "plan_stale")
 	code, out = g.call(t, localTrust, "POST", path, withApproval)
-	wantCode(t, "an MCP client naming the owner's approval", code, out, http.StatusPreconditionRequired, "approval_required")
+	wantCode(t, "an MCP client naming the key's approval", code, out, http.StatusPreconditionRequired, "approval_required")
 	code, out = g.call(t, otherKey, "POST", path, withApproval)
 	wantCode(t, "another key naming the approval", code, out, http.StatusPreconditionRequired, "approval_required")
 	if stored() {
@@ -145,9 +146,9 @@ func TestAKeySetsASecretOnlyWithTheOwnersApproval(t *testing.T) {
 	}
 }
 
-// The owner signed in on the console sets a secret directly, with the acknowledgment, and
-// setting it again reports that a value was replaced.
-func TestTheOwnerSetsASecretOnTheConsole(t *testing.T) {
+// A caller holding cerberus.approve (the owner's console session) sets a secret directly, with
+// the acknowledgment, and setting it again reports that a value was replaced.
+func TestAnApproveHolderSetsASecretDirectly(t *testing.T) {
 	g := secretsAPI(t, gatetest.Options{})
 	path := "/api/secrets/onepassword/service_account_token"
 	code, out := g.call(t, ownerSession, "POST", path, `{"value":"tok-a"}`)
@@ -157,7 +158,7 @@ func TestTheOwnerSetsASecretOnTheConsole(t *testing.T) {
 	}
 	for i, want := range []string{`"existed":false`, `"existed":true`} {
 		code, out = g.call(t, ownerSession, "POST", path, `{"value":"tok-`+string(rune('b'+i))+`","acknowledged":true}`)
-		if code != http.StatusOK || !strings.Contains(out, want) || !strings.Contains(out, `"proof":"console"`) {
+		if code != http.StatusOK || !strings.Contains(out, want) || !strings.Contains(out, `"proof":"grant:`) {
 			t.Fatalf("set %d: %d %s", i, code, out)
 		}
 	}
@@ -213,12 +214,11 @@ func approveSecretsSet(t *testing.T) policy.PDP {
 	return policy.NewEvaluator(f, "test")
 }
 
-// The lead's ruling (a): where a policy rule enforces approve on an owner-only write, the owner's
-// approval meets it too. A key's write asks for one approval, the owner's, out of band, naming
-// the policy rule beside the owner's; once the owner approves it on the console, the retry naming
-// it stores the value with that one approval, written on the outcome with its plan hash; a second
-// use of the same approval is refused, and nothing asks for a second approval. The owner on the
-// console is no shortcut past the policy: the console session alone is not an approval.
+// The lead's ruling (a): where a policy rule enforces approve on an owner operation, the
+// operation's approval meets it too. A key's write asks for one approval, out of band, naming
+// the policy rule beside the operation's; once the owner approves it, the retry naming it
+// stores the value with that one approval, written on the outcome with its plan hash; a second
+// use of the same approval is refused, and nothing asks for a second approval.
 func TestTheOwnersApprovalMeetsAPolicyApproveOnSecretsSet(t *testing.T) {
 	g := secretsAPI(t, gatetest.Options{Policy: approveSecretsSet(t), Enforcement: enforceAll{}})
 	const value = "ksm-config-value-policy"
@@ -267,16 +267,23 @@ func TestTheOwnersApprovalMeetsAPolicyApproveOnSecretsSet(t *testing.T) {
 
 }
 
-// Under a policy rule enforcing approve on secrets.set, the console session alone is not an
-// approval: the owner on the console with no approval named gets 409 approval_pending, an owner
-// approval asked for out of band, and nothing is stored.
-func TestTheConsoleSessionIsNoApprovalUnderAPolicyApprove(t *testing.T) {
+// Under a policy rule enforcing approve on secrets.set (an owner operation), a caller holding
+// cerberus.approve meets the step, policy's approve included, directly: that is self-approval,
+// allowed by default. With cerberus.approvals.allow_self_approval false the same caller gets 409
+// approval_pending, an approval asked for out of band for another principal to decide, and
+// nothing is stored.
+func TestAnApproveHolderMeetsAPolicyApproveUnlessSelfApprovalIsOff(t *testing.T) {
 	g := secretsAPI(t, gatetest.Options{Policy: approveSecretsSet(t), Enforcement: enforceAll{}})
-	id := g.pendingID(t, ownerSession, "POST", "/api/secrets/onepassword/console_token", `{"value":"tok","acknowledged":true}`)
+	code, out := g.call(t, ownerSession, "POST", "/api/secrets/onepassword/console_token", `{"value":"tok","acknowledged":true}`)
+	if code != http.StatusOK || !strings.Contains(out, `"proof":"grant:`) {
+		t.Fatalf("the approve holder's write under the policy: %d %s", code, out)
+	}
+	g.w.Broker.SetAllowSelfApproval(false)
+	id := g.pendingID(t, ownerSession, "POST", "/api/secrets/onepassword/other_token", `{"value":"tok","acknowledged":true}`)
 	if a, ok := g.w.Broker.Get(id); !ok || a.Channel != "out_of_band" || a.Rule != "secrets.set" || a.Connector != "secrets" {
 		t.Fatalf("the approval asked for: %+v", a)
 	}
-	if _, err := keyring.Get("cerberus", "onepassword/console_token"); err == nil {
-		t.Fatal("the console write stored without an approval")
+	if _, err := keyring.Get("cerberus", "onepassword/other_token"); err == nil {
+		t.Fatal("the write stored without an approval")
 	}
 }

@@ -90,11 +90,10 @@ type Spec struct {
 	ApprovalID string
 	// PlanOnly marks a request for the plan alone (connectors plan).
 	PlanOnly bool
-	// OwnerAuthorized marks an operation only the owner authorizes (OwnerApproval, the lead's
-	// ruling (a) on decision 0.1): secrets set, a plugin install, upgrade or review. A policy
-	// approve on it is met by the owner's out-of-band approval the lane asks for with
-	// Call.OwnerApproval: one approval, bound to the same plan and consumed once, never a
-	// second policy approval beside it.
+	// OwnerAuthorized marks an owner operation (OwnerApproval, by grant): secrets set, a plugin
+	// install, upgrade or review. A policy approve on it is met by the owner-operation step the
+	// lane takes with Call.OwnerApproval (met directly, or one approval bound to the same plan
+	// and consumed once), never a second policy approval beside it.
 	OwnerAuthorized bool
 	// ConfirmedPlanHash is the plan a person confirmed on their own
 	// terminal (P3-3), from a confirm route only.
@@ -259,15 +258,20 @@ func (g *Gate) BeginAudit(ctx context.Context, spec Spec) (*Call, error) {
 
 // principalFor is who asked, as far as the serving process knows: the
 // request's principal (BeginRequest, WithPrincipal), and automation when
-// Cerberus acted on its own. A label for the record, never approval.
+// Cerberus acted on its own. Kind and via are a label for the record and
+// for default policy; the scopes are what authority (CanApprove) reads.
 func principalFor(ctx context.Context, spec Spec) audit.Principal {
 	p := audit.Principal{Surface: string(CallerSurfaceFrom(ctx)), SelfReported: true}
 	if who, ok := PrincipalFrom(ctx); ok {
 		p.Kind, p.Via, p.Client, p.Session, p.OnBehalfOf = string(who.Kind), who.Via, who.Client, who.Session, who.OnBehalfOf
 		p.SelfReported = who.SelfReported
+		// Who the caller is and what it holds, as the HTTP layer authenticated it (any kind
+		// of caller), or a verified bearer token's (WP-S8): a decision and a request record
+		// their identity, and the approve scope decides who approves.
+		p.Subject, p.AuthMethod, p.TokenID = who.Subject, who.AuthMethod, who.TokenID
+		p.Scopes = append([]string(nil), who.Scopes...)
 		if who.Verified() {
-			p.Subject, p.Issuer, p.AuthMethod, p.TokenID = who.Subject, who.Issuer, who.AuthMethod, who.TokenID
-			p.Scopes = append([]string(nil), who.Scopes...)
+			p.Issuer = who.Issuer
 		}
 		if who.UID >= 0 { // -1 is unknown
 			uid := who.UID
@@ -275,6 +279,8 @@ func principalFor(ctx context.Context, spec Spec) audit.Principal {
 		}
 	}
 	if spec.Automation {
+		// Cerberus acting on its own holds no caller's grants.
+		p.Scopes = nil
 		p.Kind = audit.PrincipalAutomation
 		p.Surface = string(SurfaceMonitor)
 		p.Via = ViaMonitor

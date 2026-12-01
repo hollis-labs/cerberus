@@ -273,3 +273,36 @@ func TestAConfirmationDoesNotMeetAnOutOfBandTarget(t *testing.T) {
 		t.Fatalf("a confirmation met an out-of-band approval: %v (stopped %q)", err, backend.stopped)
 	}
 }
+
+// Confirming on the call is open to any principal holding cerberus.approve,
+// whatever its kind: a key at the API confirms its own tty_confirm call. A key
+// without it does not. With self-approval off nobody confirms on the call,
+// since that approves the caller's own request.
+func TestAnApproveHolderConfirmsOnTheCall(t *testing.T) {
+	sink := audit.NewMemory()
+	broker := enforcedBroker(t, sink)
+	svc, backend := dockerLane(t, sink)
+	confirm := func(ctx context.Context) error {
+		t.Helper()
+		_, err := svc.Execute(ctx, devStop())
+		var coded *Error
+		if !errors.As(err, &coded) || coded.Approval == nil || coded.Approval.Channel != approval.ChannelTTYConfirm {
+			t.Fatalf("asking: %v", err)
+		}
+		args := devStop()
+		args.ApprovalID, args.ConfirmedPlanHash = coded.Approval.ID, shownHash(ctx, t, svc, devStop())
+		_, err = svc.Execute(ctx, args)
+		return err
+	}
+	if err := confirm(asKey("k_op", "cerberus.operate")); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), ApproveScope) || backend.stopped != "" {
+		t.Fatalf("a key without approve confirmed: %v", err)
+	}
+	if err := confirm(asKey("k_ap", "cerberus.operate", ApproveScope)); err != nil || backend.stopped != "web" {
+		t.Fatalf("a key holding approve confirming: %v", err)
+	}
+	backend.stopped = ""
+	broker.SetAllowSelfApproval(false)
+	if err := confirm(asKey("k_ap", "cerberus.operate", ApproveScope)); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), "allow_self_approval") || backend.stopped != "" {
+		t.Fatalf("confirming with self-approval off: %v", err)
+	}
+}
