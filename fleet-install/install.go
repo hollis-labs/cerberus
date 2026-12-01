@@ -197,20 +197,19 @@ func copyFile(src, dst string, mode os.FileMode) error {
 }
 
 // placeVersion installs files into <installRoot>/<dir>/ via a staging dir and rename.
-// files maps destination name -> source path; the binary is mode 0755.
-func placeVersion(installRoot, dir, binary string, files map[string]string) error {
+// files maps destination name -> source path; the binary is mode 0755. extra are the
+// target's declared files (files:), staged at their relative paths with their own modes.
+// When dir already holds the identical binary and identical declared files, nothing is
+// done and installed is false.
+func placeVersion(installRoot, dir, binary string, files map[string]string, extra []releaseFile) (installed bool, err error) {
 	dest := filepath.Join(installRoot, dir)
-	if old := filepath.Join(dest, binary); fileExists(old) {
-		a, _ := SHA256File(old)
-		b, _ := SHA256File(files[binary])
-		if a != "" && a == b {
-			return nil // identical binary already in place
-		}
+	if fileExists(filepath.Join(dest, binary)) && sameRelease(dest, binary, files[binary], extra) {
+		return false, nil // identical release already in place
 	}
 	stage := filepath.Join(installRoot, ".fleet-install", fmt.Sprintf("stage-%d", os.Getpid()))
 	_ = os.RemoveAll(stage)
 	if err := os.MkdirAll(stage, 0o755); err != nil {
-		return err
+		return false, err
 	}
 	defer os.RemoveAll(stage)
 	for name, src := range files {
@@ -219,13 +218,42 @@ func placeVersion(installRoot, dir, binary string, files map[string]string) erro
 			mode = 0o755
 		}
 		if err := copyFile(src, filepath.Join(stage, name), mode); err != nil {
-			return err
+			return false, err
 		}
 	}
-	if err := os.RemoveAll(dest); err != nil {
-		return err
+	for _, f := range extra {
+		p := filepath.Join(stage, filepath.FromSlash(f.Rel))
+		if f.Dir {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return false, err
+		}
+		if err := copyFile(f.Src, p, f.Mode); err != nil {
+			return false, err
+		}
+		if err := os.Chmod(p, f.Mode); err != nil { // exact mode, whatever the umask
+			return false, err
+		}
 	}
-	return os.Rename(stage, dest)
+	if !fileExists(dest) {
+		return true, os.Rename(stage, dest)
+	}
+	// Replace an existing dir of the same name: move it aside, move the stage in, then remove it.
+	old := filepath.Join(installRoot, ".fleet-install", fmt.Sprintf("replaced-%d", os.Getpid()))
+	_ = os.RemoveAll(old)
+	if err := os.Rename(dest, old); err != nil {
+		return false, err
+	}
+	if err := os.Rename(stage, dest); err != nil {
+		_ = os.Rename(old, dest)
+		return false, err
+	}
+	_ = os.RemoveAll(old)
+	return true, nil
 }
 
 // prune removes version directories that fall out of the newest keepVersions, never

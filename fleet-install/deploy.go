@@ -196,6 +196,13 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 		d.say("dry-run: nothing below is executed or written")
 	}
 
+	// Declared files are resolved before anything runs, so a missing or unsafe one stops the
+	// deploy before a backup is taken or a file is installed.
+	extra, err := collectReleaseFiles(stageDir, t.Files)
+	if err != nil {
+		return fail(ExitRefused, "%v", err)
+	}
+
 	// Preflight.
 	backups, blocked, err := d.preflight(ctx, t, vars, f.BuildInfo, preflightOpts{o.Force, o.AcceptMigration, o.DryRun})
 	if err != nil {
@@ -219,6 +226,11 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 
 	if o.DryRun {
 		d.say("install: would place %s/%s (0755) and keep the last %d versions", vars["install_dir"], t.Binary, keepVersions)
+		for _, x := range extra {
+			if !x.Dir {
+				d.say("install: would place %s/%s (%04o)", vars["install_dir"], x.Rel, x.Mode)
+			}
+		}
 		for p, tg := range newLinks {
 			d.say("install: would flip symlink %s -> %s (atomic)", p, tg)
 		}
@@ -262,10 +274,13 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 			d.say("install: recorded the existing %d link target(s) as the legacy rollback point", len(legacy.Links))
 		}
 	}
-	if err := placeVersion(installRoot, dirName, t.Binary, files); err != nil {
+	if _, err := placeVersion(installRoot, dirName, t.Binary, files, extra); err != nil {
 		return fail(ExitFail, "install: %v", err)
 	}
 	d.say("install: %s", vars["install_dir"])
+	if n := countFiles(extra); n > 0 {
+		d.say("install: %d declared file(s) under %s", n, vars["install_dir"])
+	}
 	cur := Release{Version: version, Dir: dirName, SHA12: sha12, Commit: commit, InstalledAt: d.Now().UTC().Format(time.RFC3339), BackupDir: backupDir, Links: newLinks}
 	for _, b := range backups {
 		cur.Backups = append(cur.Backups, BackupRec{b.Kind, b.Src, b.Dest})
