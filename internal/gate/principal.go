@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/hollis-labs/cerberus/internal/redact"
 )
@@ -55,6 +56,18 @@ type Principal struct {
 	AuthMethod string   `json:"auth_method,omitempty"`
 	TokenID    string   `json:"token_id,omitempty"`
 	Scopes     []string `json:"scopes,omitempty"`
+	// Parent is the user who created the caller's API key ("user:<id>"),
+	// when known (audit.Principal.Parent).
+	Parent string `json:"parent,omitempty"`
+}
+
+// Identity is p's identity for self-approval and distinct approvers: the user
+// who created its key when known (Parent), else its own Subject.
+func (p Principal) Identity() string {
+	if parent := strings.TrimSpace(p.Parent); parent != "" {
+		return parent
+	}
+	return strings.TrimSpace(p.Subject)
 }
 
 // Verified reports whether the caller's identity is a verified token's.
@@ -152,7 +165,7 @@ func PipelinePrincipal(ctx context.Context, id string) Principal {
 	if caller, ok := PrincipalFrom(ctx); ok {
 		p.OnBehalfOf = fmt.Sprintf("%s via %s", caller.Kind, caller.Via)
 		p.ActingFor = caller.Kind
-		p.OnBehalfOfSubject = caller.Subject
+		p.OnBehalfOfSubject = caller.Identity()
 		if caller.Kind == PrincipalAutomation {
 			p.ActingFor = caller.ActingFor
 			if p.OnBehalfOfSubject == "" {

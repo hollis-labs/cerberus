@@ -104,10 +104,17 @@ func newAPI(app *module.App, home string, lane *supervise.Service, g *gate.Gate,
 			po.Plugins = pl.List
 		}
 	}
+	var keyCreator api.KeyCreator
+	if st := database.From(app); st != nil {
+		keyCreator = api.StoreKeyCreator(st)
+	}
 	return api.New(api.Options{
-		Portfolio: api.NewPortfolio(po),
-		Pipelines: pipelines,
-		Observer:  observer,
+		// The user who made an API key is the identity its work counts as (self-approval,
+		// distinct approvers).
+		KeyCreator: keyCreator,
+		Portfolio:  api.NewPortfolio(po),
+		Pipelines:  pipelines,
+		Observer:   observer,
 		Resources: func() ([]config.ResourceDef, error) {
 			resolved, err := reg.Resolve()
 			if err != nil {

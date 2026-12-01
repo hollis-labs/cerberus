@@ -117,6 +117,12 @@ type Principal struct {
 	// setting compares, so the run's approval is not approved by whoever
 	// started it when self-approval is off.
 	OnBehalfOfSubject string `json:"on_behalf_of_subject,omitempty"`
+	// Parent is the user who created the API key the caller authenticated with
+	// ("user:<id>"), when known: the identity a key's work is attributed to,
+	// so a person and their own key count as one identity for self-approval
+	// and distinct approvers. Empty for a person's own session, and for a key
+	// minted offline, which is its own identity.
+	Parent string `json:"parent,omitempty"`
 }
 
 // PrincipalAutomation is the kind of a principal that is Cerberus itself.

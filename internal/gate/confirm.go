@@ -19,34 +19,17 @@ import (
 // consumed in that one call.
 //
 // It is the caller confirming its own call, so it never reaches DecideAs:
-// only tty_confirm approvals, and only for the exact plan. The human label is
-// self-reported (P2-1), so for a human tty_confirm is a floor against an
-// agent that follows the rules, not a boundary (CERB-GAP-857,
-// CERB-GAP-862); out of band (P3-4) is the boundary.
+// only tty_confirm approvals, and only for the exact plan.
 
-// canConfirmOnCall is who may confirm their own call: a human at the CLI, a
-// human in a signed-in console session (P3-3b), or any principal holding
-// cerberus.approve, which could approve the request itself. Confirming on the
-// call is self-approval, so with cerberus.approvals.allow_self_approval false
-// (allowSelf) nobody confirms on the call, and the approval is decided by
-// another principal.
+// canConfirmOnCall is who may confirm their own call: a principal holding
+// cerberus.approve, which could approve the request itself; its kind (a
+// person on the console or at a terminal, a key) does not matter. A caller
+// without approve, a person included, has the approval decided by a principal
+// holding it. Confirming on the call is self-approval, so with
+// cerberus.approvals.allow_self_approval false (allowSelf) nobody confirms on
+// the call, and the approval is decided by another principal.
 func canConfirmOnCall(p audit.Principal, allowSelf bool) bool {
-	if !allowSelf {
-		return false
-	}
-	if CanApprove(p) {
-		return true
-	}
-	if p.Kind != string(PrincipalHuman) {
-		return false
-	}
-	switch p.Via {
-	case ViaCLI:
-		return true
-	case ViaWeb:
-		return p.Session != ""
-	}
-	return false
+	return allowSelf && CanApprove(p)
 }
 
 // ConfirmSurface is the Surface a decision made by confirming on the call
@@ -98,7 +81,7 @@ func (g *Gate) confirmOnCall(ctx context.Context, call *Call, spec Spec, req pol
 				redact.Guidance("confirming on the call is self-approval, which is off (cerberus.approvals.allow_self_approval: false); run it without the confirmation to ask for an approval another principal holding %s decides", ApproveScope))
 		}
 		return codedError(args, CodeApprovalRequired,
-			redact.Guidance("confirming on the call needs %s or a person at their own terminal or signed-in console session, and this caller is %s over %s without it; the approval has to be decided by a principal holding %s (`cerberus approvals approve`) instead", ApproveScope, p.Kind, p.Via, ApproveScope))
+			redact.Guidance("confirming on the call needs %s, which this caller (%s over %s) does not hold; the approval has to be decided by a principal holding it (`cerberus approvals approve`) instead", ApproveScope, p.Kind, p.Via))
 	}
 	snap, err := confirmedPlan(ctx, spec)
 	if err != nil {

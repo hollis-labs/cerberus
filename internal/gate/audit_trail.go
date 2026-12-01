@@ -269,7 +269,7 @@ func principalFor(ctx context.Context, spec Spec) audit.Principal {
 		// Who the caller is and what it holds, as the HTTP layer authenticated it (any kind
 		// of caller), or a verified bearer token's (WP-S8): a decision and a request record
 		// their identity, and the approve scope decides who approves.
-		p.Subject, p.AuthMethod, p.TokenID = who.Subject, who.AuthMethod, who.TokenID
+		p.Subject, p.AuthMethod, p.TokenID, p.Parent = who.Subject, who.AuthMethod, who.TokenID, who.Parent
 		p.Scopes = append([]string(nil), who.Scopes...)
 		if who.Verified() {
 			p.Issuer = who.Issuer

@@ -146,6 +146,11 @@ func GatePrincipal(p libauth.Principal, ok bool) (gate.CallerSurface, gate.Princ
 // the gate principal g.
 func withIdentity(g gate.Principal, p libauth.Principal) gate.Principal {
 	g.Subject, g.TokenID, g.AuthMethod = p.ID, p.TokenID, authMethod(p)
+	// A key a person created names them as Parent ("user:<id>"); a token minted from a key
+	// names the key's id instead, resolved to its creator by stampKeyCreator.
+	if strings.HasPrefix(p.ID, "key:") && strings.HasPrefix(p.Parent, "user:") {
+		g.Parent = p.Parent
+	}
 	g.Scopes = append([]string(nil), p.Scopes...)
 	return g
 }
@@ -174,6 +179,9 @@ func GateContext(ctx context.Context) context.Context {
 	if c, isMCP := mcpCallerFrom(ctx); isMCP && ok {
 		surface, who = gate.SurfaceSocket, withIdentity(gate.Principal{Kind: gate.PrincipalAgent, Via: c.Via, UID: -1,
 			Client: clientLabel(c.Client), Session: p.ID, SelfReported: !p.Verified}, p)
+	}
+	if creator, found := ctx.Value(keyCreatorKey{}).(string); found && who.Parent == "" && strings.HasPrefix(who.Subject, "key:") {
+		who.Parent = creator
 	}
 	return gate.WithPrincipal(gate.BeginRequest(ctx, surface), who)
 }

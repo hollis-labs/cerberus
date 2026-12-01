@@ -31,7 +31,20 @@ func (v tokens) Verify(_ context.Context, token string) (libauth.Principal, erro
 
 // The callers of the grant tests, by bearer token. Keys carry their own id as token id, as the
 // identity module verifies them.
+// keyCreators is who created which key, as the identity module's table says: k_own and
+// k_owntok's key by the owner, the rest offline.
+func keyCreators(_ context.Context, keyID string) (string, error) {
+	if keyID == "k_own" {
+		return "user:u1", nil
+	}
+	return "", nil
+}
+
 var grantCallers = tokens{
+	// The owner's own key (the identity module names its creator as Parent), and a token minted
+	// from it (which names only the key).
+	"own-key":   {Verified: true, ID: "key:k_own", Kind: libauth.KindService, TokenID: "k_own", Parent: "user:u1", Display: "mine", Scopes: []string{ScopeRead, ScopeOperate, ScopeApprove}},
+	"own-token": {Verified: true, ID: "key:k_own", Kind: libauth.KindService, TokenID: "jti_own", Parent: "k_own", Scopes: []string{ScopeRead, ScopeApprove}},
 	"owner":       {Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", Scopes: []string{"*"}},
 	"owner2":      {Verified: true, ID: "user:u2", Kind: "user", SessionID: "s2", Scopes: []string{"*"}},
 	"admin-user":  {Verified: true, ID: "user:u3", Kind: "user", SessionID: "s3", Scopes: []string{"cerberus.admin", ScopeUse, ScopeRead}},
@@ -54,7 +67,7 @@ func newGuardedAPI(t *testing.T, o gatetest.Options) *guardedAPI {
 	t.Helper()
 	w := gatetest.New(t, o)
 	resources := []config.ResourceDef{devResource}
-	a, err := New(Options{Resources: func() ([]config.ResourceDef, error) { return resources, nil }, Observer: fixedObserver{},
+	a, err := New(Options{Resources: func() ([]config.ResourceDef, error) { return resources, nil }, Observer: fixedObserver{}, KeyCreator: keyCreators,
 		Home: t.TempDir(), Gate: w.Gate, Mutator: laneOver(t, w, resources)})
 	if err != nil {
 		t.Fatal(err)
@@ -264,4 +277,35 @@ func approvalIDIn(t *testing.T, body string) string {
 	}
 	rest := body[i+len(marker):]
 	return rest[:strings.Index(rest, `"`)]
+}
+
+// A person and the keys they created are one identity: with self-approval off, an approval the
+// owner's own key asked for is refused to the owner's console session, and one the owner asked
+// for is refused to the owner's key and to a token minted from it (whose creator is read from
+// the identity table). With approvers: 2 they do not make two approvers.
+func TestAPersonAndTheirOwnKeyAreOneIdentityOverHTTP(t *testing.T) {
+	g := newGuardedAPI(t, gatetest.Options{})
+	if _, who := GatePrincipal(grantCallers["own-key"], true); who.Parent != "user:u1" || who.Subject != "key:k_own" {
+		t.Fatalf("the own key's principal: %+v", who)
+	}
+	if _, who := GatePrincipal(grantCallers["approve-key"], true); who.Parent != "" {
+		t.Fatalf("an offline key has a creator: %+v", who)
+	}
+	g.w.Broker.SetAllowSelfApproval(false)
+	keyAsked := requesterFor("own-key")
+	keyAsked.Parent = "user:u1"
+	id := g.pending(t, keyAsked)
+	code, body := g.send(t, "owner", "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
+	wantCode(t, "the owner approving their own key's request", code, body, http.StatusForbidden, "approver_refused")
+	id = g.pending(t, requesterFor("owner"))
+	for _, token := range []string{"own-key", "own-token"} {
+		code, body = g.send(t, token, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
+		wantCode(t, token+" approving the owner's request", code, body, http.StatusForbidden, "approver_refused")
+	}
+	if code, body = g.send(t, "approve-key", "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`); code != http.StatusOK {
+		t.Fatalf("an offline key approving the owner's request: %d %s", code, body)
+	}
+	if a, _ := g.w.Broker.Get(id); a.Decision == nil || a.Decision.By.Parent != "" {
+		t.Fatalf("decision %+v", a.Decision)
+	}
 }

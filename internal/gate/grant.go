@@ -25,7 +25,8 @@ import (
 // the store's file can be edited in between. DecideAs puts the grant proof on the decision, in
 // the field the old build's passkey fingerprint used (approval.Decision.KeyFingerprint, so the
 // event file format is unchanged): the fixed marker "grant:" and a digest of the decider's
-// stable identity (its user id or key id, audit.Principal.Subject), never the identity itself.
+// stable identity (identityOf: the user who created its key when known, else its user id or
+// key id), never the identity itself.
 // Its Assertion carries a seal: the time it was made, the scope it was made under, and an HMAC
 // over the approval id, the action's digests, the verdict, the marker, the decider's identity,
 // the scope and that time, under the audit digest key (@archie's ruling (b)). A process that can
@@ -63,13 +64,23 @@ func CanApprove(p audit.Principal) bool {
 	return identityOf(p) != "" && HoldsScope(p, ApproveScope)
 }
 
-// identityOf is p's stable identity: the user id or key id the HTTP layer authenticated
-// ("user:<id>", "key:<id>"), or "" when it has none (automation, an unauthenticated caller).
-func identityOf(p audit.Principal) string { return strings.TrimSpace(p.Subject) }
+// identityOf is p's stable identity: the user who created its API key when known (Parent,
+// "user:<id>"), else the user id or key id the HTTP layer authenticated ("user:<id>",
+// "key:<id>": a key minted offline is its own identity), or "" when it has none (automation, an
+// unauthenticated caller). A person and the keys they made are one identity.
+func identityOf(p audit.Principal) string {
+	if parent := strings.TrimSpace(p.Parent); parent != "" {
+		return parent
+	}
+	return strings.TrimSpace(p.Subject)
+}
+
+// IdentityOf is identityOf, for the HTTP layer and the reports.
+func IdentityOf(p audit.Principal) string { return identityOf(p) }
 
 // SameIdentity reports whether a and b are the same known identity: the same user (a console
-// session or a token minted from it) or the same API key. Two unknown identities are not the
-// same.
+// session, a token minted from it, or a key they created) or the same offline-minted API key.
+// Two unknown identities are not the same.
 func SameIdentity(a, b audit.Principal) bool {
 	ia := identityOf(a)
 	return ia != "" && ia == identityOf(b)
@@ -153,7 +164,7 @@ type sealInputV2 struct {
 
 // GrantVerifier is the broker's approval.PresenceVerifier. An out-of-band decision verifies
 // when it is an approve carrying either
-//   - a grant proof of its decider's identity (By.Subject), made by a principal holding
+//   - a grant proof of its decider's identity (identityOf(By)), made by a principal holding
 //     ApproveScope, with a version 2 seal that verifies under Key; or
 //   - a decision 0.1 owner-session proof, made by a human over the web console, with a
 //     version 1 seal that verifies under Key.

@@ -225,12 +225,16 @@ func (a Approval) progress() string {
 }
 
 // DeciderKey is the identity a decision counts as, for distinct approvers:
-// the decider's user or key id (By.Subject, "user:<id>", "key:<id>"); a
+// the user who created the decider's key when known (By.Parent), else the
+// decider's user or key id (By.Subject, "user:<id>", "key:<id>"); a
 // decision recorded without one (a decision 0.1 owner-session approve)
 // counts as its session, then as its proof. Decisions with none of them all
 // count as one identity, the unknown one, never as several.
 func DeciderKey(d Decision) string {
 	switch {
+	case strings.TrimSpace(d.By.Parent) != "":
+		// A key a person created counts as that person.
+		return "id:" + strings.TrimSpace(d.By.Parent)
 	case strings.TrimSpace(d.By.Subject) != "":
 		return "id:" + strings.TrimSpace(d.By.Subject)
 	case d.By.Session != "":

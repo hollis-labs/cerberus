@@ -55,13 +55,22 @@ func (b *Broker) checkDecider(a approval.Approval, d approval.Decision) error {
 
 // requestedBy reports whether decider is the identity that asked for an approval: the
 // requester itself, or the caller automation asked for it on behalf of (a pipeline run's
-// starter, Principal.OnBehalfOfSubject).
+// starter, Principal.OnBehalfOfSubject). An approval asked for before callers carried their
+// identity has none: its recorded session (a key's id, or a console session) stands in, as
+// approval.SameRequester lets that session use it, so its requester is not another approver.
 func requestedBy(requester, decider audit.Principal) bool {
 	if SameIdentity(requester, decider) {
 		return true
 	}
-	starter := strings.TrimSpace(requester.OnBehalfOfSubject)
-	return starter != "" && starter == identityOf(decider)
+	if starter := strings.TrimSpace(requester.OnBehalfOfSubject); starter != "" && starter == identityOf(decider) {
+		return true
+	}
+	if identityOf(requester) == "" && requester.OnBehalfOfSubject == "" && requester.Issuer == "" {
+		if session := strings.TrimSpace(requester.Session); session != "" {
+			return session == decider.Session || session == strings.TrimSpace(decider.Subject)
+		}
+	}
+	return false
 }
 
 // DecideAs records a decision made by the caller behind ctx: its principal

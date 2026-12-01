@@ -154,6 +154,10 @@ func (b *Broker) UnackedBreakGlass() []approval.Approval { return b.store.Unacke
 // caller's kind and surface do not matter.
 func (b *Broker) AckBreakGlassAs(ctx context.Context, id, note string) (approval.Approval, error) {
 	by := principalFor(ctx, Spec{})
+	if cur, ok := b.store.Get(id); ok && !b.AllowsSelfApproval() && requestedBy(cur.Principal, by) {
+		// Closing one's own break glass's follow-up is self-approval.
+		return cur, errSelfApproval
+	}
 	a, err := b.store.AckBreakGlass(id, approval.Decision{By: by, Reason: note})
 	if err != nil {
 		return a, err

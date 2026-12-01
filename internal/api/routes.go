@@ -87,6 +87,11 @@ func Validate(routes []Route) error {
 
 // Options build an API.
 type Options struct {
+	// KeyCreator answers the user who created an API key ("user:<id>"), or "" when none did
+	// (a key minted offline): the identity a token minted from the key is attributed to, which
+	// the token itself does not carry. Nil resolves nothing beyond what the key's own principal
+	// names (libauth Principal.Parent).
+	KeyCreator KeyCreator
 	// Resources lists the registry's resources, read fresh.
 	Resources Resources
 	// Observer reports runtime state; nil is NoObserver.
@@ -188,7 +193,7 @@ func (a *API) RegisterScopes(t *libauth.ScopeTable) {
 func (a *API) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, rt := range a.routes {
-		mux.Handle(rt.Method+" "+rt.Pattern, legacyVersion(stampMCPStdio(rt.Handler)))
+		mux.Handle(rt.Method+" "+rt.Pattern, legacyVersion(stampMCPStdio(a.stampKeyCreator(rt.Handler))))
 	}
 	return mux
 }

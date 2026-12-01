@@ -251,7 +251,8 @@ agent via `cli`; any other API key, any token minted at `/api/token` and auth's 
 `api`. An agent's principal id is its client and its session, so an approval one key asked for is not usable by
 another (`approval.SameRequester`). The label chooses default policy; it never decides authority. Every principal
 also carries its authenticated identity (`Subject`: `user:<id>` or `key:<id>`), token id, scopes and auth method,
-which requests and decisions record.
+which requests and decisions record, and, for an API key a person created (or a token minted from one), that
+person (`Parent`: `user:<id>`, read from the identity module's key record when the token does not name it).
 
 **L6 is read_sensitive** in supervise mode, as old's `ResourceLogs` was: the read passes the gate as `local.logs`
 (intent and outcome, brakes, policy, an approval named by `?approval_id=`), egress policy shapes `content`
@@ -286,7 +287,7 @@ agent, the console, the CLI, MCP) never decides what it may do.
 | `cerberus.operate` | resource runs: start, stop, reload, apply, deploy, sync; pipelines |
 | `cerberus.use` | what Substrate's admin and member roles grant; Cerberus treats it as `cerberus.operate` (`api.UseImpliesOperate`) |
 | `cerberus.admin` | removals and configuration: connectors, plugins, hosts, secrets, policy, brakes, audit maintenance |
-| `cerberus.approve` | deciding approvals (approve, deny), revoking one, acknowledging a break glass, meeting an owner operation's approval step, breaking glass, confirming on the call (a human principal may confirm on the call too) |
+| `cerberus.approve` | deciding approvals (approve, deny), revoking one, acknowledging a break glass, meeting an owner operation's approval step, breaking glass, confirming on the call |
 
 **Roles** come from Substrate identity: `owner` holds `*` (every scope, approve included); `admin` holds
 `cerberus.admin`, `cerberus.use` and `cerberus.read`; `member` holds `cerberus.use` and `cerberus.read`; `guest` holds
@@ -311,14 +312,19 @@ The plugin console's typed id and the brake reset's typed phrase are confirmatio
 authority. A plugin source directory outside the transfer root is open only to the CLI's own key and to callers
 holding `cerberus.approve`.
 
-**Self-approval** is `cerberus.approvals.allow_self_approval` (default `true`). "Self" is the same identity: the same
-user (a console session or a token minted from it) or the same API key, never the same surface. With it `false`, a
+**Identity** is the user behind a call: a console session's user, a token minted from it, or, for an API key, the
+user who created the key when known (the key's creating user); a key minted offline (`cerberus identity key create`),
+with no creating user, is its own identity. A person and the keys they made are one identity. An approval asked for
+before identities were recorded is compared by its recorded session.
+
+**Self-approval** is `cerberus.approvals.allow_self_approval` (default `true`). "Self" is the same identity (above),
+never the same surface. It covers confirming on the call and acknowledging one's own break glass too. With it `false`, a
 principal may not approve an approval it asked for, and a holder of `cerberus.approve` does not meet an owner
 operation's step directly: it asks, and another holder approves. Deny and revoke are never restricted. The default
 keeps a single-owner install working.
 
 **Multi-approver.** A policy rule's approval may name `approvers: N`. The approval stays pending until N distinct
-identities (user ids or key ids) have approved; the requester is not counted when self-approval is off; one deny
+identities (above: a person and their own keys count once) have approved; the requester is not counted when self-approval is off; one deny
 decides it denied. Each approving decision is sealed and verified when the approval is used.
 
 **Seals.** An approve is verified when it is made and again every time it is used, since the approvals file can be
