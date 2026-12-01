@@ -1,6 +1,6 @@
 # Cutover runbook: Cerberus to the Substrate port
 
-Slice 12 of the port (Torque CW-20261115-0070). It turns `docs/substrate-port-plan.md` (revision 11) sections 5,
+Slice 12 of the port (Torque CW-20261115-0070). It turns `docs/substrate-port-plan.md` (revision 12) sections 5,
 7, 8 and 9 into numbered steps. **The plan decides; this runbook executes.** Where they disagree, the runbook is wrong
 and gets fixed.
 
@@ -72,9 +72,11 @@ export SHADOW_UNIT=com.hollis-labs.cerberus.cerberus.cerberus-substrate.service
   status|apply|stop|reload` on `cerberus-substrate`, `daemon status`, `audit verify`, `host list`, `host history`.
   Every legacy `stop`, `apply` and `reload` carries `--ack` (standby refuses them without it). The check enforces this
   for the D2 to D9 and E steps, and `--ack` everywhere.
-- **S3. Brakes and break glass** (item 9; slices 6 and 7b). New lifts a brake, resets a suspension or completes a
-  gated write only through the owner: on the console, or with `--approval <id>` naming an approval the owner decided
-  on the console. No key holds `cerberus.approve`; there is no CLI approve and no `--break-glass`.
+- **S3. Brakes and break glass** (item 9; slices 6 and 7b; plan decision 0.1, revision 12). New lifts a brake, resets
+  a suspension or completes a gated write for a caller that holds `cerberus.approve` (on any surface), or with
+  `--approval <id>` naming an approval that a holder of `cerberus.approve` decided (console, `cerberus approvals
+  approve`, or MCP `cerberus_approval_decide`). The CLI carries no `--break-glass` (the routes serve no form for it).
+  Which keys hold `cerberus.approve` is the operator's choice at D6.
 - **S4. Client keys and slice 6** (item 6). No client API key goes to a running new build before slice 6 is merged.
   **Satisfied:** slice 6 is merged on `substrate-port` (5da1ca41). D6 is the first time any key is minted for a
   client.
@@ -101,20 +103,22 @@ export SHADOW_UNIT=com.hollis-labs.cerberus.cerberus.cerberus-substrate.service
 
 ## 2. Open items before D
 
-The window (D) does not start until each is closed. **Chrispian and the Cerberus Lead decide** each one and write the
+The window (D) does not start until each is closed or deferred. **Deferred (2026-11-30):** the client-owner rows O1, O2,
+O3, O4 and O7 move to CW-20261201-0008: those apps are on hold, to be rebuilt, and their changes are applied there,
+not in this window. **Chrispian and the Cerberus Lead decide** each one and write the
 owner's name here (in the live notes, not in this file, where a name is private).
 
 | # | Item | Owner | Decided by | Needed by |
 |---|---|---|---|---|
-| O1 | **tachyon client change** (CW-20261114-0144): `CERBERUS_ADDR=http://127.0.0.1:4786/api`, `CERBERUS_TOKEN_FILE=<tachyon-key-file>` (configuration only, `legacy-routes.md` 1). | tachyon's team | Chrispian and the Cerberus Lead | ready before D, applied at D9 |
-| O2 | **tether sysop client change** (CW-20261114-0145, tether#571): a configurable base URL and key file sent as `Authorization: Bearer` (code change). | photon-tether (plan 6) | Chrispian and the Cerberus Lead | merged and deployable before D, applied at D9 |
-| O3 | **Backup job owner.** The outside backup job's path list gains `$DATA` and the config dir (`~/.config/cerberus/`); old paths stay until F (plan 6). | to be named | Chrispian and the Cerberus Lead | before D, applied at D9 |
-| O4 | **Console proxy owner.** The proxy entry for `<public-name>` is repointed from the old console's port to 4786 (plan 1, 6). | to be named | Chrispian and the Cerberus Lead | before D, applied at D9 |
+| O1 | **Deferred to CW-20261201-0008.** **tachyon client change** (CW-20261114-0144): `CERBERUS_ADDR=http://127.0.0.1:4786/api`, `CERBERUS_TOKEN_FILE=<tachyon-key-file>` (configuration only, `legacy-routes.md` 1). | tachyon's team | Chrispian and the Cerberus Lead | ready before D, applied at D9 |
+| O2 | **Deferred to CW-20261201-0008.** **tether sysop client change** (CW-20261114-0145, tether#571): a configurable base URL and key file sent as `Authorization: Bearer` (code change). | photon-tether (plan 6) | Chrispian and the Cerberus Lead | merged and deployable before D, applied at D9 |
+| O3 | **Deferred to CW-20261201-0008.** **Backup job owner.** The outside backup job's path list gains `$DATA` and the config dir (`~/.config/cerberus/`); old paths stay until F (plan 6). | to be named | Chrispian and the Cerberus Lead | before D, applied at D9 |
+| O4 | **Deferred to CW-20261201-0008.** **Console proxy owner.** The proxy entry for `<public-name>` is repointed from the old console's port to 4786 (plan 1, 6). | to be named | Chrispian and the Cerberus Lead | before D, applied at D9 |
 | O5 | **Old schema set may include migrations 9 and 10.** `main` added `009_host_snapshot_metrics` and `010_host_probe_version`. The sync of 2026-11-30 (#132) makes `migrate-from` accept {1,2,3,5,6,7,8}, {…,8,9} and {…,8,9,10} (`internal/legacyimport/maindb.go`); any further migration on `main` needs the same change first. The D1 re-check prints the live set; the window goes on only if the `migrate-from` placed at C accepts exactly that set (A3's rehearsal against a fresh backup shows it). | the Cerberus Lead | the Cerberus Lead | before A3's rehearsal is final |
 | O6 | **Slice 8b CLI verbs. Resolved by the integration of 2026-11-30.** `host set|remove|inventory|history|act|plan|capacity`, `component …`, `pipeline …` and `portfolio …` are clients of their routes, `schedule …` answers main's refusal naming `cerberus.scheduler.enabled` (the scheduler is off), `connectors describe` reads `GET /api/connectors/live`, and `resource ensure-fresh` with no advice answers main's "no built-binary drift detected". No CLI verb answers `pending`: `TestNoServedVerbIsPending` fails for a pending stub of a main path (its allowlist is empty) and for a served verb that answers `pending (slice …)` itself. A1 re-checks it. The runbook uses only `$LEGACY host history` of these, which is unaffected. | slice 8b | the Cerberus Lead | phase A |
-| O7 | **hadron's key scopes** and the list of other machine callers (plan 6, `inventory-clients.md`). | the Cerberus Lead | Chrispian and the Cerberus Lead | D6 |
+| O7 | **Deferred to CW-20261201-0008.** **hadron's key scopes** and the list of other machine callers (plan 6, `inventory-clients.md`). | the Cerberus Lead | Chrispian and the Cerberus Lead | D6 |
 | O8 | **The PATH in workload units: `cerberus.unit_path`.** The renderer writes a PATH into every workload unit that sets none. Without the key that is the serving process's own PATH (`serve.go` used to leave the systemd backend to `os.Getenv("PATH")`), so new serving with any PATH other than old's pre-B daemon PATH would rewrite every such unit on its first apply and restart it. **Fixed in the product:** `cerberus.unit_path` (`internal/settings`; `serve.go` hands it to the renderer; unset keeps the old behaviour; conversion-notes, Settings). A4 captures old's pre-B daemon PATH as `$RB/old-daemon-path`; D5c sets the key to it in `$OVERRIDE` (old's `config.yaml` has no PATH, so `migrate-from` cannot carry it). New's own PATH is then free: the descriptors and F3's private drop-in put `$NEW`'s directory first, then old's pre-B PATH (toolchain directories for the plugins and dev sessions, which inherit it); the descriptors carry `<OLD_DAEMON_PATH>` and C1/F3 fill the registered copies (the check refuses a `register` without the placeholder test). `cerberus` spawned by new resolves to `$NEW` from its first start, so there is no D7 to D8 window. Tested: `TestUnitPathKeyKeepsUnitsWhateverTheProcessPath` (the lane, with the process PATH `$NEW`-first), `TestDeployDescriptorKeepsWorkloadUnitsAsOldRenderedThem` (all main parity fixtures byte-identical), `TestUnitPath` (the key). | the Cerberus Lead | the Cerberus Lead | A4, D5 |
-| O9 | **Phase B's PATH changes old's own renders.** Plan B3 adds `Environment=PATH=<legacy-dir>:…` to old's daemon unit, and old writes its daemon PATH into every unit it renders, so a workload old applies between B and D7 (or after a rollback) gets a different unit and restarts. Until decided, B to D7 runs no `$LEGACY resource apply` or `deploy` on a workload (only on `cerberus-substrate`, whose descriptor sets its PATH). **Recommendation: B3 keeps the `ExecStart=` pin and drops the PATH line.** Trade-off: (1) With old's original PATH, a `cerberus` old's children run resolves to `<cli-on-path>`: the original installed build until D8, which talks to the same socket API as `$LEGACY`, so nothing changes for them. (2) From D2 old is in standby and its plugins and sessions are stopped, so it spawns nothing that runs `cerberus` after D8, when `<cli-on-path>` becomes `$NEW`. (3) After a rollback, R-DE step 6 points `<cli-on-path>` back to `$LEGACY` before old leaves standby. (4) The pin only matters if a child of old needs a verb that exists only in the slice 0 build, and none does. (5) Dropping it keeps every unit old renders identical to the live one from B onwards and removes the B-to-D7 apply ban. | the Cerberus Lead | Chrispian and the Cerberus Lead | before B |
+| O9 | **Resolved: decided 2026-11-30, B3 keeps the `ExecStart=` pin and drops the PATH line** (plan revision 12). The record: **Phase B's PATH changes old's own renders.** Plan B3 (revision 11) added `Environment=PATH=<legacy-dir>:…` to old's daemon unit, and old writes its daemon PATH into every unit it renders, so a workload old applies between B and D7 (or after a rollback) would get a different unit and restart. With the line dropped there is no B-to-D7 apply ban. Why the decision holds: (1) With old's original PATH, a `cerberus` old's children run resolves to `<cli-on-path>`: the original installed build until D8, which talks to the same socket API as `$LEGACY`, so nothing changes for them. (2) From D2 old is in standby and its plugins and sessions are stopped, so it spawns nothing that runs `cerberus` after D8, when `<cli-on-path>` becomes `$NEW`. (3) After a rollback, R-DE step 6 points `<cli-on-path>` back to `$LEGACY` before old leaves standby. (4) The pin only matters if a child of old needs a verb that exists only in the slice 0 build, and none does. (5) Dropping it keeps every unit old renders identical to the live one from B onwards. | the Cerberus Lead | Chrispian and the Cerberus Lead | before B |
 
 ## 3. Collected items
 
@@ -126,13 +130,13 @@ Each item is tagged where it is carried out (`[item N]`).
 | 2 | The `cerberus-substrate` descriptor renders the unit `cerberus.self_resource_id` expects; F3 updates `self_resource_id` in the same step. | CW-20261114-0147 | C1, F3; test `TestDeployDescriptorRendersTheSelfUnit`, `TestDeployDescriptorReHomesAtF3` |
 | 3 | D1: review down, unpaused, `auto_restart` dev sessions not in `sessions.json`; pause what must stay down; after D3 re-derive from the snapshot and compare. | plan rev 5 | D1b, D3c |
 | 4 | D5: digest key sha256 before the first supervise start; merge `config-fragment.yaml`; check `web.public_url` against the override's public name. | plan revs 5 and 9 | D5b, D5c |
-| 5 | D6: mint `cerberus-cli`, `cerberus-mcp` (to `~/.config/cerberus/mcp.key`), tachyon, sysop, hadron and other keys with exact names and scopes; no key carries approve. | plan rev 8 | D6 |
+| 5 | D6: mint `cerberus-cli`, `cerberus-mcp` (to `~/.config/cerberus/mcp.key`), and the other keys with exact names; scopes are the operator's choice (approve on agent keys not recommended); the tachyon, sysop and hadron keys are deferred (CW-20261201-0008). | plan revs 8 and 12 | D6 |
 | 6 | No client API key to a running new build before slice 6; slice 6 is merged (5da1ca41): satisfied, recorded. | plan 11 | S4, D6 |
 | 7 | D2 to D9: no old CLI use except the listed `$LEGACY` verbs; every legacy stop and apply uses `--ack`. | plan 7.1, 7.2 D | S2; enforced by the check |
 | 8 | Before any rollback, check the old binary parses `hosts.yaml`, `hosts.history.jsonl*`, `plugin-connectors.json`. | plan rev 9 (director's condition) | R-DE step 0, R-F b |
-| 9 | Brake and break-glass recovery: the owner on the console, or `--approval <id>` after an owner approval. | slices 6 and 7b | S3, R-S |
+| 9 | Brake and break-glass recovery: a caller holding `cerberus.approve`, or `--approval <id>` after an approval a holder of it decided. | slices 6 and 7b | S3, R-S |
 | 10 | At the D snapshot, clean the test debris in the live tree: two `paused.*` files with no resource, and the empty plugin dirs. | CW-20261114-0143 (the Cerberus Lead's ruling) | D2b, D5a |
-| 11 | D9: tachyon (CW-20261114-0144) and tether sysop (CW-20261114-0145, tether#571) on base `http://127.0.0.1:4786/api` with their keys; the owner reloads the Tether hub, not a gateway restart. | plan 6, 7.2 D9 | D9 |
+| 11 | **Deferred to CW-20261201-0008** (except the Tether hub reload). D9: tachyon (CW-20261114-0144) and tether sysop (CW-20261114-0145, tether#571) on base `http://127.0.0.1:4786/api` with their keys; the owner reloads the Tether hub, not a gateway restart. | plan 6, 7.2 D9 | D9 |
 | 12 | Phase A preconditions: slices 7, 7b, 7c, 8b merged; slice 9's pending-tool list empty; CLI parity shows no unowned row. | plan 11 | A1 |
 | 13 | Standing rule: the port's binary runs in supervise mode on the host only in this procedure. | the Cerberus Lead | S1 |
 | 14 | Rollback with old's daemon stopped around `export-legacy`: start old in standby after it; check `audit verify`, the approvals sequence from the exported head, `applied.json` against the report; after F, the written-out row including d2 (no process holds new's data dir lock). | plan rev 10 | R-DE steps 2 to 4, R-F |
@@ -185,8 +189,12 @@ find ~/.cerberus <XDG_DATA_HOME>/cerberus -type f -print0 | sort -z | xargs -0 s
 ```
 
 Then plan 5 steps 3 to 7 on the copies (three `migrate-from` runs, observe mode with a fake supervisor backend, one
-owner approval, `export-legacy` onto a second copy and old's `audit verify` there, old's standby on a third copy);
+approval by a `cerberus.approve` holder, `export-legacy` onto a second copy and old's `audit verify` there, old's standby on a third copy);
 the cell's rehearsal script carries them.
+
+**Real data (decided 2026-11-30, the owner's decision):** the rehearsal on a read-only copy of the live data is done by
+the Cerberus agent during the migration. It is not a precondition of phase A here; the lab rehearsal
+(`test/rehearsal/run.sh`, representative state) is phase A's evidence.
 
 - **Expect:** each `migrate-from` report has `source_unchanged: true`, equal counts and digests, both chain checks
   pass; the schema set it reports is the live set (O5); the live sha256 lists differ only in files old itself wrote
@@ -226,7 +234,7 @@ CERBERUS_PARITY_FIXTURES=<fixtures-dir> go test -count=1 -v -run TestRendererMat
 
 - Slice 0 (standby) is merged to `main` through @substrate-manager.
 - This runbook is merged, and the Cerberus Lead has read it before the rehearsal.
-- Section 2's open items O1 to O4 have owners, and the client changes are ready.
+- Section 2's open items are closed or deferred (O1 to O4 and O7: CW-20261201-0008).
 
 ## 5. Phase B: pin old and give it standby (the Cerberus Lead with the owner)
 
@@ -271,21 +279,19 @@ arguments from `$RB/b1-units.txt`). The name must sort after the unit's existing
 [Service]
 ExecStart=
 ExecStart=<legacy-dir>/cerberus daemon --foreground
-Environment=PATH=<legacy-dir>:<the PATH old's daemon runs with now>
 ```
+
+No `Environment=PATH=` line: O9, decided 2026-11-30. Old keeps the PATH it runs with now, so every unit it renders
+stays identical to the live one.
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user show -p ExecStart -p Environment $DAEMON_UNIT $CONSOLE_UNIT
 ```
 
-- **Expect:** both units' effective `ExecStart` is on `<legacy-dir>`; `PATH` starts with `<legacy-dir>`.
+- **Expect:** both units' effective `ExecStart` is on `<legacy-dir>`; `Environment` is as before B3 (no new `PATH`).
 - **Stop if:** either is not.
 - **Rollback:** R-B.
-
-If B3 keeps the PATH line (O9 recommends dropping it), old renders any unit it applies under this new `PATH` until D7:
-run no `$LEGACY resource apply` or `deploy` on a workload, only on `cerberus-substrate`, whose descriptor sets its own
-`PATH`.
 
 ### B4. Restart old
 
@@ -407,7 +413,8 @@ ps --ppid "$(systemctl --user show -p MainPID --value $SHADOW_UNIT)" -o pid,cmd
 
 ## 7. Phase D: handoff window (the Cerberus Lead with the owner; a write pause of minutes)
 
-Preconditions: section 2 is closed; tachyon is accepted; no other app cutover or Cerberus-driven deploy runs until
+Preconditions: section 2 is closed or deferred (the client rows to CW-20261201-0008, so tachyon's acceptance is not
+a precondition here); no other app cutover or Cerberus-driven deploy runs until
 the end of E (plan 7).
 
 ### D1. Freeze and re-check
@@ -622,7 +629,14 @@ $NEW config validate
 
 New is stopped. The owner types the password at a terminal; nothing else does. Key names set the audit channel:
 `cerberus-cli` records as `cli`, `cerberus-mcp` as `mcp_stdio`, any other name as `api`. Use these names exactly. No
-key carries `cerberus.approve` (the command refuses it). S4: slice 6 is merged, so client keys may be minted now.
+key's scopes are refused: scopes are the operator's choice (plan decision 0.1, revision 12). **Recommended, not
+required:** do not grant `cerberus.approve` to agent keys (`cerberus-mcp`, and any key an agent can read, `cerberus-cli`
+included when agents run the CLI) unless the
+operator wants agents to approve; a key holding it can decide approvals and meet owner operations' approval step on
+any surface. `cerberus.approvals.allow_self_approval` (default `true`) decides whether such a key may approve what it
+asked for itself; set it `false` to require a second principal. S4: slice 6 is merged, so client keys may be minted
+now. The tachyon, tether-sysop and hadron lines are deferred with O1, O2 and O7 to CW-20261201-0008: skip them in
+this window.
 
 ```sh
 $NEW identity setup --username <owner>
@@ -634,7 +648,7 @@ $NEW identity key create --name hadron --scope <hadron-scopes> --out <hadron-key
 stat -c '%a %U %n' ~/.config/cerberus/cli.key ~/.config/cerberus/mcp.key <tachyon-key-file> <sysop-key-file> <hadron-key-file>
 ```
 
-One more `key create` per other machine caller in plan 6 (O7).
+One more `key create` per other machine caller in plan 6 (O7; deferred to CW-20261201-0008).
 
 - **Expect:** the owner created; each key file mode `600`, owned by the operator.
 - **Stop if:** any refusal; a key file with another mode.
@@ -687,6 +701,8 @@ $NEW whoami
 - **Rollback:** R-DE (step 6 restores the old CLI from `$RB`).
 
 ### D9. Clients, then verification [item 11]
+
+Steps 1 to 4 are deferred to CW-20261201-0008 (O1 to O4); skip them in this window.
 
 1. tachyon (O1): `CERBERUS_ADDR=http://127.0.0.1:4786/api` and `CERBERUS_TOKEN_FILE=<tachyon-key-file>`, applied by
    its owner.
@@ -947,7 +963,7 @@ $LEGACY daemon status
 
    - **Expect:** no `os_service` workload restarted (`ActiveEnterTimestamp` unchanged); old supervises.
 
-Approvals new decided from the owner's console session are not honoured by old (it expects its passkey proof): an
+Approvals new decided (its grant proof, or the older owner-session proof) are not honoured by old (it expects its passkey proof): an
 operation approved under new is approved again under old. This fails closed.
 
 ### R-F. After F [items 8, 14]
@@ -1075,8 +1091,8 @@ created) is moved to `$RB`.
 
 ### R-S. Brakes and break glass during the window [item 9]
 
-New's brakes are lifted and suspensions reset by the owner on the console, or by the CLI with the approval the owner
-decided there.
+New's brakes are lifted and suspensions reset by a caller holding `cerberus.approve` (on any surface), or by the CLI
+with an approval that a holder of `cerberus.approve` decided.
 
 ```sh
 $NEW lockdown --off
@@ -1084,8 +1100,9 @@ $NEW lockdown --off --approval <approval-id>
 $NEW breaker reset <suspension-id> --approval <approval-id>
 ```
 
-- **Expect:** without `--approval`, `approval_pending` naming the approval and the console link; after the owner
-  approves on the console, the `--approval` form completes.
+- **Expect:** with a CLI key that does not hold `cerberus.approve` (the D6 default), without `--approval`,
+  `approval_pending` naming the approval and the console link; after a holder of `cerberus.approve` approves it (the
+  console, `cerberus approvals approve`, or MCP), the `--approval` form completes.
 
 ## 11. Live verification (plan 9; D9, and again after F)
 
@@ -1120,8 +1137,9 @@ curl -s --unix-socket ~/.cerberus/cerberus.sock -X POST http://localhost/resourc
 
 Before `audit tail`, make one read through a `cerberus mcp` stdio child (any MCP host's `cerberus_resource_list`).
 
-- **Expect:** 401; 403 (the sysop key lacks `cerberus.admin`); 403 `host_not_allowed` (the Host check, D5c); 403;
-  403; the stdio read recorded with channel
+- **Expect:** 401; 403 (the sysop key lacks `cerberus.admin`; skip the line while O2 is deferred); 403
+  `host_not_allowed` (the Host check, D5c); 403; 403 (neither key holds `cerberus.approve` as minted at D6; if the
+  operator granted it to one, skip that line, which would decide the approval); the stdio read recorded with channel
   `mcp_stdio`; old's socket answers the standby error naming the new CLI.
 
 ### V3. Same resources, same pause set, nothing changed
@@ -1150,8 +1168,8 @@ $NEW manifest check --manifest $SNAP/d3-manifest.json --old-home ~/.cerberus --o
 ### V5. One approval through the console's public name
 
 The owner picks a gated plan. The first run answers `approval_pending`; the owner approves it at
-`https://<public-name>/approvals?id=<approval-id>`; the second run completes. The V2 key attempts on the approve
-route were refused.
+`https://<public-name>/approvals?id=<approval-id>` (while O4 is deferred, at the console's loopback address); the second
+run completes. The V2 key attempts on the decide route were refused for keys without `cerberus.approve`.
 
 ```sh
 $NEW resource deploy <gated-id> --ack
@@ -1162,9 +1180,12 @@ $NEW resource deploy <gated-id> --ack --approval <approval-id>
 ### V6. Tether gateway
 
 After the hub reload: the MCP tool `tether_gateway_status` shows the hub's origins connected; one MCP tool call through
-the restarted gateway entry succeeds; the approve tool is refused under local trust.
+the restarted gateway entry succeeds; `cerberus_approval_decide` is refused unless the `cerberus-mcp` key holds
+`cerberus.approve`.
 
 ### V7. tachyon and tether sysop
+
+Deferred to CW-20261201-0008 (O1, O2): skip in this window.
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $(cat <tachyon-key-file>)" $API/api/hosts

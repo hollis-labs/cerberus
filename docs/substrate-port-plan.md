@@ -1,6 +1,6 @@
 # Substrate port plan: Cerberus
 
-Status: **approved (revision 3, #73); revision 4 folds in the framework sign-off notes and the client tasks; revision 5 adds the digest-key check at D5 and the D1 review of auto-restart dev sessions (director rulings, 2026-11-15); revision 6 corrects the outpost entry: outbound client only, no inbound mount or `cerberus.outpost` scope; revision 7 adds slice 8b for the lanes slice 9's tool-parity survey found unowned; revision 8 adds the `cerberus-mcp` key at D6 and fixes the key names that set the audit channel; revision 9 keeps `hosts.yaml`, host history and `plugin-connectors.json` in place, adds the config-fragment merge at D5, and adds slices 7b and 7c; revision 10 stops old's daemon around `export-legacy` in the rollback and corrects the standby chain's digest key; revision 11 names old's database path and makes every live backup read-only.** It has been amended from two reviews of #73 and from the four inventories
+Status: **approved (revision 3, #73); revision 4 folds in the framework sign-off notes and the client tasks; revision 5 adds the digest-key check at D5 and the D1 review of auto-restart dev sessions (director rulings, 2026-11-15); revision 6 corrects the outpost entry: outbound client only, no inbound mount or `cerberus.outpost` scope; revision 7 adds slice 8b for the lanes slice 9's tool-parity survey found unowned; revision 8 adds the `cerberus-mcp` key at D6 and fixes the key names that set the audit channel; revision 9 keeps `hosts.yaml`, host history and `plugin-connectors.json` in place, adds the config-fragment merge at D5, and adds slices 7b and 7c; revision 10 stops old's daemon around `export-legacy` in the rollback and corrects the standby chain's digest key; revision 11 names old's database path and makes every live backup read-only; revision 12 (2026-11-30) replaces the approver rule of decision 0.1 with grant-based authority (the portfolio rule) and folds in the deltas collected in #136 (section 0.2).** It has been amended from two reviews of #73 and from the four inventories
 under `docs/substrate-port/`. No port code merges before the program director approves this plan. Torque:
 CW-20261112-0099 (wave 3). Follows `hollis-labs/substrate` `docs/adopting-substrate.md` (section 11 is the cutover)
 and the shape of a finished port (`hollis-labs/station` `docs/cutover-plan.md`).
@@ -34,35 +34,75 @@ has four parts:
 | Routes | Every `/api/` route has a scope (section 4.3). There is no inbound outpost route: Cerberus is only an outbound client of the outpost protocol (`pkg/outpost`), as today. |
 | Background work | Resource monitor, host monitor and janitor, approval-expiry sweeper, overview snapshot recorder, plugin supervision, MCP plugin tool sync, event export (off live). App code owns them; the stop order is in section 4.4. The scheduling core is wired but has never been started; it is ported and stays off until it is turned on separately. |
 | UI | app-shell plus BOM-pinned kits; the app's nav goes in `ui/app.json`. Sign-in, sign-out, session-expired, keys and sessions use **kit-identity** (in the BOM). The approval page is app UI. |
-| Pins, Substrate gaps, identity questions | Through @substrate-manager. This cell does not edit `bom/bom.yaml` or Substrate. `libs/mesh/eventbus` is pinned (substrate 035e0d33). `libs/security/webauthn` is not needed (decision 0.1). |
+| Pins, Substrate gaps, identity questions | Through @substrate-manager. This cell does not edit `bom/bom.yaml` or Substrate. `libs/mesh/eventbus` is pinned (substrate 035e0d33). `libs/security/webauthn` is not needed (decision 0.1: no passkeys). |
 | Where the port lives | **This repository, long-lived branch `substrate-port`** (from `main` at `493a9f0`). Port PRs target it. Merges go through @substrate-manager. `main` stays the live app's source until phase F (section 10). |
 | Live-app change needed | **Yes, one: the standby mode on `main` (section 7.1).** The director approves it with this plan. |
-| Owner decision | **0.1: passkey approvals are dropped for the port** (decided by Chrispian, 2026-11-14). |
+| Owner decision | **0.1: authority is grants; passkeys stay dropped** (revision 12, 2026-11-30; it supersedes the approver rule of the 2026-11-14 decision). |
 | Changes in other apps | **Two socket clients must move to the new API before the handoff** (section 6). Their owners and scheduling are the director's. |
 
-### 0.1 Decision: passkey approvals are dropped for the port
+### 0.1 Decision: authority is grants; passkeys stay dropped (revision 12)
 
-**Decided by Chrispian, 2026-11-14, through @archie: take the simplest path. Adoption is the priority, and passkeys
-can be improved per app afterwards.** This follows the adoption guide (section 5, item 8: strict-mode proofs are
-not part of a port), as Tachyon did.
+History: the 2026-11-14 decision 0.1 (Chrispian, through @archie) dropped passkey approvals for the port and made
+the owner's console session the only approver (no key could hold `cerberus.approve`, MCP never approved). Its
+approver rule was **superseded 2026-11-30 by the portfolio rule: apps do not hard-code security policy; authority is
+grants.** Its passkey half stands.
 
-- **Approvals stay human and bound to the plan hash.** The owner approves a gated operation from a signed-in
-  identity session in the console (kit-identity sign-in). `cerberus.approve` is held only by the owner's console
-  session; no API key and no local-trust MCP process can hold it.
-- **What is weaker than today:** the console password is the only factor. A same-user agent that learned it, or
-  that held a browser session, could approve. A per-app passkey (or Substrate strict-mode) path is a follow-up, filed
-  with @substrate-manager.
-- **Data:** the passkey registry (`approvals/passkeys/`) is **kept in place, not migrated, and unused**. The approvals
-  chain (`approvals/events.jsonl`) is still migrated, because it is approval history.
-- **Code:** `internal/presence`, the WebAuthn ceremony and the cool-down are not ported. No webauthn BOM pin.
+**The rule (the product owner, portfolio-wide).** Any principal (a signed-in user, an API key, a token minted from
+either, an MCP client) holding the right grant can do the action, on any surface: console, CLI, API or MCP. Several
+owner and admin users are normal. Cerberus provides the mechanisms (scopes, settings, enforcement), defaults and
+documented best practice; the operator decides the policy, foot-guns included.
+
+- **Approving is a scope.** `cerberus.approve` is grantable like any other scope. Deciding an approval (approve or
+  deny), revoking one and acknowledging a break glass need it, from any principal kind on any surface: the console's
+  approvals page, `cerberus approvals approve|deny|revoke|ack-break-glass`, the API
+  (`POST /api/approvals/{id}/decide|revoke|ack-break-glass`) and the MCP tool `cerberus_approval_decide`.
+- **Owner operations** (brake lift, breaker reset, `secrets set`, audit prune and reanchor, policy apply, enforce
+  and posture, plugin install, upgrade and review accept) keep their route scope (`cerberus.admin`). Their extra
+  approval step is met directly by a caller that holds `cerberus.approve`, or else by an out-of-band approval that a
+  holder of it decided (`409 approval_pending`, then the same call again with the approval id).
+- **Self-approval is a setting:** `cerberus.approvals.allow_self_approval`, default `true`, so a single-owner install
+  keeps working. "Self" is the same identity (the same user id, or the same API key id), never the same surface.
+  With it off, an approve and an owner operation's approval step must come from another principal holding
+  `cerberus.approve`. Deny and revoke are never restricted.
+- **Multi-approver:** a policy approval with `approvers: N` stays pending until N distinct identities have approved
+  (the requester is not counted when self-approval is off); one deny decides it denied.
+- **Principal kind (human, agent) is a policy label.** It feeds policy matching and never decides authority.
+- **Decisions are sealed and recorded.** An approve made now carries the marker `grant:` and a digest of the
+  decider's identity, with a version 2 seal (an HMAC under the audit digest key that also covers the decider and the
+  scope used). Version 1 `owner-session:` decisions made before revision 12 keep verifying and stay consumable.
+- **Defaults are recommendations, not rules.** The owner role holds `*`; keys are minted with exactly the scopes
+  asked for. The runbook (D6) recommends not granting `cerberus.approve` to agent keys unless the operator wants
+  agents to approve.
+- **Passkeys stay dropped** (the 2026-11-14 decision, after the adoption guide's section 5, item 8: strict-mode proofs
+  are not part of a port, as Tachyon did). Data: the passkey registry (`approvals/passkeys/`) is **kept in place, not
+  migrated, and unused**; the approvals chain (`approvals/events.jsonl`) is still migrated, because it is approval
+  history. Code: `internal/presence`, the WebAuthn ceremony and the cool-down are not ported. No webauthn BOM pin.
+- **What is weaker than old:** a console sign-in's password is its only factor, and any principal the operator
+  grants `cerberus.approve` can approve. A per-app passkey (or Substrate strict-mode) path is a follow-up, filed with
+  @substrate-manager.
+
+### 0.2 Revision 12 deltas (collected in #136, folded in here)
+
+These came out of the 2026-11-30 round and are marked "(rev 12)" where they land:
+- **Section 5:** the import accepts the old `schema_migrations` sets {..8}, {..9} and {..10} with matching columns;
+  host columns an old database lacks import as empty; `export-legacy` reports what it did not carry (`not_carried`).
+- **Sections 3 and 4:** `cerberus.unit_path` sets the PATH new writes into the units it renders, so it no longer
+  depends on new's own process PATH (otherwise new's first apply would rewrite and restart every workload unit).
+- **Section 4.1 (the Host check):** the Host allowlist is adopted: a request whose `Host` is not allowed gets 403 `host_not_allowed`.
+- **Phase B3:** runbook item O9 is decided (2026-11-30): B3 keeps the `ExecStart` pin and drops the `PATH` line.
+- **Phase D7:** auto-restart sessions are already started by new's first monitor pass.
+
+Also decided 2026-11-30 (not in #136): the client rows of section 6 and the backup job, console proxy and hadron key
+items are deferred to CW-20261201-0008 (those apps are on hold, to be rebuilt); the rehearsal on a read-only copy of
+the real data is done by the Cerberus agent during the migration (the owner's decision), not a phase A precondition.
 
 ## 1. What changes for the owner
 
 - **One password, typed once**, at the offline `cerberus identity setup` in the window.
 - **The CLI uses an API key.** It calls the loopback HTTP API with a key read from a 0600 file instead of the unix
   socket. The verbs, flags and output that skills and agents use stay the same.
-- **Approvals come from the owner's console session** (decision 0.1): no passkey. No API key and no local-trust MCP
-  process can hold `cerberus.approve`.
+- **Approving is a grant** (decision 0.1): whoever holds `cerberus.approve` approves, on the console, the CLI, the
+  API or MCP. The owner holds it; whether any key does is the operator's choice. There is no passkey.
 - **The console moves to `127.0.0.1:4786`.** The old console's default is 4783, and the old build's `mcp-http`
   default is 4785, so both are avoided. The console keeps its public hostname: the proxy is repointed to 4786 in the
   window, and the override carries that name in the allowed hosts with `identity.trusted_proxy: true`.
@@ -148,7 +188,7 @@ those first and tells @substrate-manager where Cerberus's plugin contract confli
 ### 4.2 Stays app code (moved, tests ported)
 
 The supervision lane, the local connector, the unit renderer, the ssh and docker connectors, the admin lane,
-registry, approvals (owner-session approver), audit, policy, egress, brakes, hosts and probes, scheduling core, outpost
+registry, approvals (the grant approver, `cerberus.approve`), audit, policy, egress, brakes, hosts and probes, scheduling core, outpost
 controller, event export, credential broker, plugin host semantics.
 
 Hard requirements carried into the slices:
@@ -171,11 +211,13 @@ Hard requirements carried into the slices:
 | `cerberus.read` | reads |
 | `cerberus.operate` | start, stop, reload, apply, deploy |
 | `cerberus.admin` | connector writes, plugins, hosts, policy |
-| `cerberus.approve` | approving a gated plan: the owner's console identity session only |
+| `cerberus.use` | what Substrate identity's admin and member roles grant; Cerberus treats it as `cerberus.operate` |
+| `cerberus.approve` | deciding approvals and meeting an owner operation's approval step: any principal granted it, on any surface (decision 0.1) |
 | `public` | `/healthz` |
 
-MCP stdio runs with `LocalTrust: true` and `LocalScopes: [cerberus.read, cerberus.operate, cerberus.admin]`, **never
-`cerberus.approve`**. Tests assert that every route has a scope and that no key or local principal reaches approve.
+MCP stdio (`cerberus mcp`) runs with `LocalTrust: true` and local scopes that only let a tool call through: every call
+goes to the serving Cerberus with the `cerberus-mcp` key, and that key's own scopes decide, `cerberus.approve`
+included (rev 12). Tests assert that every route has a scope and that approve is reached only with the scope.
 
 This means every process of the owner's OS user holds `cerberus.admin` over stdio. That is **parity with today's
 socket**, which trusts any process of that user. The safety property is unchanged: admin-lane writes that policy
@@ -210,7 +252,7 @@ Treatments, using the vocabulary of `inventory-data.md`. Every row of that inven
 |---|---|---|
 | `main.db`: `host_samples`, `host_status`, `host_sample_rollups`, `host_rollup_state`, `host_events` (+ the `sqlite_sequence` value) | **transform** into the new schema, every row, ids kept | `integrity_check`; per-table counts; `EXCEPT` both ways 0 on the copy |
 | `main.db`: `projects`, `resources`, every `cerberus_schedule_*` and `gosched_*` table | **assert 0 rows**, then regenerate. If any has rows on the day, the window stops: it becomes a transform first. | counts printed |
-| `main.db`: `schema_migrations` | regenerate (goose); the import refuses any old version set other than {1,2,3,5,6,7,8} | report |
+| `main.db`: `schema_migrations` | regenerate (goose); the import accepts the old version sets {..8}, {..9} and {..10} (rev 12; {1,2,3,5,6,7,8} and its extensions by 9 and 10) with matching columns and refuses any other; host columns an old database lacks import as empty | report |
 | `audit/*.jsonl` + `audit/.digest_key` (secret, 0600) | **copy** byte for byte into the data dir; new continues the chain from its head in the same format | `audit verify` on the copy before and after; sha256 of the key |
 | keyring `cerberus-audit-anchor` (account = audit dir path) | **transform**: write the same head under the new dir's path; the old entry stays | `audit verify` against both anchors |
 | `approvals/events.jsonl` | **copy** byte for byte; new continues the chain | chain verify; line count |
@@ -259,7 +301,8 @@ same format), and the
 3. Run `migrate-from` three times. Record counts, digests, both chain checks and timing.
 4. Start new in `observe` mode on the copy with a fake supervisor backend. It must list the same resources and pause
    set as the copy, and no "changed" resource.
-5. Approve one gated plan from the owner's identity session on the copy; refused for a key and for local trust.
+5. Approve one gated plan from the owner's identity session on the copy; refused for a key that does not hold
+   `cerberus.approve`.
 6. Run `export-legacy` back onto a second copy, then run the old binary's `audit verify` there.
 7. Run old with the slice 0 build on a third copy: standby entry, the allowed verbs, exit. The main chain, its anchor
    and the manifest-logical state of `main.db` must be unchanged.
@@ -330,7 +373,7 @@ From `inventory-clients.md` (by role). What changes for each:
 | Long-lived `cerberus mcp` stdio children and the Tether gateway's cerberus entries | stdio MCP, `cerberus_*` tool names | Tool names and shapes stay the same. Children started before D8 dial old's socket; in standby, old refuses writes with an error naming the new CLI, and marks reads `standby: true`. **D9 restarts the gateway's entries**; harnesses respawn the rest. The MCP server id stays `cerberus`: renaming it disables the gateway's authority gate for it. |
 | **tachyon** (machine sync, cerbcontrol) | old socket API through its Cerberus address setting: `/health`, `/resources`, `/hosts`, verb POSTs | **Named change, owned by tachyon's team (CW-20261114-0144)**: set its Cerberus address to new's HTTP URL and its token file to a key from D6. New serves the **legacy-route set** (these paths and shapes, under scope) on its HTTP API, so the change is configuration only. It must be ready before D and is applied at D9. |
 | **tether sysop** | old socket at a hard-coded path, `POST /resources/{id}/{action}` | **Named change, owned by @photon-tether (CW-20261114-0145)**: a code change to take a configurable address and token, pointed at new's HTTP API (legacy-route set). It must be merged and deployable before D and is applied at D9. |
-| Browser | console | New port 4786; sign-in through identity (kit-identity); approvals from the owner's session; the proxy entry is repointed in D9 and the public hostname is kept. |
+| Browser | console | New port 4786; sign-in through identity (kit-identity); approvals by any principal holding `cerberus.approve`; the proxy entry is repointed in D9 and the public hostname is kept. |
 | Outposts | outpost protocol, outbound only (`POST <outpost>/api/plugins/cerberus/execute`); bearer token files named in `hosts.yaml`, in the adopted root | Unchanged. New calls outposts exactly as old does, with the token files read in place. The `cerberus-outpost` plugin binary and plugin id are unchanged. |
 | Hadron (`cerberus_op`) and other API or MCP machine callers in the inventory | MCP / API | Each gets an API key with its scopes in D6. |
 | `cerberus-plugins` and third-party plugins | `pkg/plugin`, `plugin.yaml`, capabilities | Unchanged (contract). |
@@ -394,7 +437,7 @@ While in standby:
   record, which key its argument digest matches (the standby key or the main key); it accepts either and refuses
   neither. The live code stays as it is (director, 2026-11-15). Nothing else under `~/.cerberus` or in `main.db` is
   written: the main audit chain, its anchor and `approvals/events.jsonl` stay byte-identical.
-- **Approvals after a rollback.** Approvals that new decided from the owner's session are not honoured by old (old
+- **Approvals after a rollback.** Approvals that new decided (its grant proof) are not honoured by old (old
   expects its passkey proof). An operation approved under new must be re-approved under old. This fails closed.
 
 Removing the flag returns old to normal: loops and plugins start again, and the sessions in `sessions.json` are
@@ -412,18 +455,22 @@ Tests in slice 0:
 
 **A. Prepare (cell, no host change).**
 - CI builds new on `substrate-port`.
-- The section 5 rehearsal passes, including step 7.
+- The section 5 rehearsal passes, including step 7, on representative state in a lab. (rev 12: the rehearsal on a
+  read-only copy of the real data is done by the Cerberus agent during the migration, the owner's decision; it is not
+  a phase A precondition.)
 - The renderer parity fixtures pass.
 - Slice 0 is merged to `main` through @substrate-manager.
 - The runbook exists.
-- The section 6 client changes are ready (director, with their cells).
+- The section 6 client changes are ready (director, with their cells). (rev 12: deferred to CW-20261201-0008.)
 
 **B. Pin old and give it standby (director).** Old restarts once. Plugins and dev sessions restart; no unit does.
 1. Copy the running CLI and console binaries byte for byte as rollback copies, with sha256.
 2. Build the slice 0 release from `main` and place it at `$LEGACY` (and the console binary beside it).
 3. Add a drop-in to old's daemon and console units with:
-   - `ExecStart=` on `$LEGACY`;
-   - `Environment=PATH=` with `$LEGACY`'s directory first.
+   - `ExecStart=` on `$LEGACY`.
+
+   No `Environment=PATH=` line (rev 12, runbook O9 decided 2026-11-30): it would change old's own unit renders, so a
+   workload apply by old between B and D7 would restart that workload.
 4. `systemctl --user daemon-reload` and restart both.
 5. Check: `$LEGACY daemon status` (origin systemd, no standby), `$LEGACY resource list` equal to before, plugins
    loaded, dev sessions back within 30 s.
@@ -491,7 +538,8 @@ From D2 to D9, nobody runs the `cerberus` CLI against old except the `$LEGACY` v
      - `hadron`, and one per other machine caller in section 6.
 
      The key **name** sets the audit channel: `cerberus-cli` records as `cli`, `cerberus-mcp` as `mcp_stdio`, and any
-     other name as `api`. Use these names exactly. No key ever carries `cerberus.approve`.
+     other name as `api`. Use these names exactly. Scopes are the operator's choice (decision 0.1); the runbook
+     recommends leaving `cerberus.approve` off agent keys unless the operator wants agents to approve.
 7. Hand over.
    - Set `mode: supervise` in the override file, then `$LEGACY resource apply cerberus-substrate --ack` (the old CLI has no `start`) and
      `$LEGACY resource status cerberus-substrate`.
@@ -562,9 +610,9 @@ delete them.
 4. One write the owner chooses (pause and resume a non-critical resource). It is recorded in new's audit, and `audit
    verify` passes across the old head into new's records against the new anchor. The old main chain is unchanged.
 5. One approval of a gated plan through the console **at its public hostname** from the owner's session; the same
-   approval attempted with an API key is refused.
+   approval attempted with a key that does not hold `cerberus.approve` is refused.
 6. `tether_gateway_status` shows the hub's origins connected after the reload. One MCP tool call through the
-   restarted gateway entry succeeds; the approve tool is refused under local trust.
+   restarted gateway entry succeeds; `cerberus_approval_decide` is refused unless the `cerberus-mcp` key holds `cerberus.approve`.
 7. tachyon's machine sync and tether sysop's resource action both succeed against new with their keys.
 8. One outpost probe succeeds through the outbound client; one credentialed connector health op succeeds (keyring in place).
 9. Plugins are all parented by new and none by old; the sessions from `sessions.json` run under new.
@@ -593,15 +641,15 @@ delete them.
 | 3 | `substrate-port` | Supervision in observe mode: local connector, renderer with byte-parity fixtures (from an env path), status, self identity. |
 | 4 | `substrate-port` | Identity, scopes, read API, the legacy-route set, CLI over HTTP with a key file; scope-coverage test. |
 | 5 | `substrate-port` | Supervise mode: apply, deploy, start, stop, reload, artifacts, pause state, dev sessions, self-guard. |
-| 6 | `substrate-port` | Audit (same format, anchor), approvals with the owner-session approver (no presence/WebAuthn), policy, redaction, egress, brakes. |
+| 6 | `substrate-port` | Audit (same format, anchor), approvals with the owner-session approver (no presence/WebAuthn; the grant approver since rev 12), policy, redaction, egress, brakes. |
 | 7 | `substrate-port` | Admin lane: ssh, docker, external connector service, plugin host (`pkg/plugin` unchanged, adopted roots), secrets (keyring names unchanged), credential broker. |
 | 8 | `substrate-port` | Hosts and probes, janitor, scheduling core (off, `cerberus.scheduler.enabled`), outbound outpost client, event export (off, `cerberus.event_export.*`), snapshot recorder. |
-| 7b | `substrate-port` | `run-secrets`, owner-only `secrets set`, the resource mutation and read verbs, `register`; the CLI parity test against main's command tree. One-shot plugin exec and connector break-glass recorded obsolete (decision 0.1). |
+| 7b | `substrate-port` | `run-secrets`, owner-only `secrets set`, the resource mutation and read verbs, `register`; the CLI parity test against main's command tree. One-shot plugin exec and connector break-glass recorded obsolete (the routes serve no break-glass form; since rev 12 the gate's break glass needs `cerberus.approve`). |
 | 7c | `substrate-port` | The remaining old CLI verbs (approvals, audit, host, component, pipeline, policy, posture, schedule, ssh, docker and others) as clients over served lanes. |
 | 8b | `substrate-port` | Host writes (revision, update, inventory, remove, history), components, outpost host actions (units, logs, start, stop, restart, plan; outbound and gated), host capacity, portfolio health, pipelines, `ensure_fresh`. Found by slice 9's tool-parity survey: these lanes had no slice. |
-| 9 | `substrate-port` | MCP: HTTP and stdio, tool-name parity test, local scopes without approve. Every old tool keeps its name and schema; the pending list is empty before phase A. |
+| 9 | `substrate-port` | MCP: HTTP and stdio, tool-name parity test, local scopes (the key's own scopes decide approve since rev 12). Every old tool keeps its name and schema; the pending list is empty before phase A. |
 | 10 | `substrate-port` | `migrate-from`, `export-legacy`, verify, the standby-sidecar import, and the rehearsal (section 5, all seven steps). |
-| 11a and b | `substrate-port` | Console on app-shell: (a) contract and scaffold, (b) pages including the approval page (owner session). Sign-in is kit-identity; there is no ceremony slice. |
+| 11a and b | `substrate-port` | Console on app-shell: (a) contract and scaffold, (b) pages including the approval page (any `cerberus.approve` holder since rev 12). Sign-in is kit-identity; there is no ceremony slice. |
 | 12 | `substrate-port` | Deploy: `cerberus-substrate` descriptor, `fleet-install` descriptor, `cutover-runbook.md`. |
 
 Until slice 6 lands, the logs route (L6, `legacy-routes.md`) is redacted, but it is not gated, approved, audited
@@ -614,7 +662,7 @@ Dependencies:
 - 2 before 3;
 - 3 and 4 before 5;
 - 4 before 9 and 11b;
-- slice 6 needs no webauthn pin (decision 0.1);
+- slice 6 needs no webauthn pin (decision 0.1: no passkeys);
 - 5 to 9 and 8b before 10;
 - 6 before 7b; 8b before 7c;
 - the in-place files (`hosts.yaml`, `hosts.history.jsonl*`, `plugin-connectors.json`): slice 8b's acceptance and slice 10b's round-trip test show the old binary reads what new wrote, for all three (director's condition, rev 9);
@@ -626,9 +674,9 @@ Dependencies:
 
 - Can Substrate `pluginhost`, `scheduler` and `secrets` carry Cerberus's contracts unchanged? Answered in slices 7
   and 8; gaps go to project Substrate through @substrate-manager.
-- The client changes for tachyon and tether sysop (section 6) need owners and a schedule from the director.
+- The client changes for tachyon and tether sysop (section 6), and the backup job, console proxy and hadron key
+  rows, are deferred to CW-20261201-0008 (those apps are on hold, to be rebuilt).
 - The history findings of `scan-public` (old commits) go to the program-wide history pass, through @substrate-manager.
-- The owner of the backup job and of the console proxy is named in the runbook before D.
 - `transfers/` (operator payloads) is adopted in place. Whether to move it later is the owner's call.
 
 ## 13. Inventories

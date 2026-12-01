@@ -46,7 +46,8 @@ and were restructured so the guard is visible. **4 remain by design.**
    and copy any directory the daemon can read. Running the plugin still needs the owner. **Fix:**
    `Plugins.pluginSource` holds `plugin_dir` to the transfer root (`ConfineToRoot`, which also refuses symlinks
    that lead out) for every caller except the console owner and the CLI's own key. Those two keep main's
-   any-directory install. A refusal is a `redact.Guidance` input error that names the transfer root. Alerts:
+   any-directory install. (Since plan revision 12, 2026-11-30, the exception is the CLI's own key and any caller
+   holding `cerberus.approve`, not the console owner as such.) A refusal is a `redact.Guidance` input error that names the transfer root. Alerts:
    `installer.go:122, 141, 172` (they remain; see "By design").
 
 ### Latent bugs (fixed)

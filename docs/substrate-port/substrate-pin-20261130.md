@@ -60,8 +60,10 @@ pins gate runs it): `go get`, `pins sync --app .`, `go mod tidy`, `pins check --
 - **`/mcp` stays loopback only.** The console is served under its public name by the proxy (plan section 1); MCP
   over HTTP from that name is not a stated requirement, so `mcp.allowed_hosts` is not set. The MCP test now checks
   that a public `Host` and a cross-site `Origin` are refused.
-- **Self-service keys** (`POST /api/identity/me/keys`) are added to `api.KeyGuard`'s mint routes, so no key made
-  there can hold `*`, `cerberus.*` or `cerberus.approve` (decision 0.1).
+- **Self-service keys** (`POST /api/identity/me/keys`) are added to `api.KeyGuard`'s mint routes. At this pin that
+  kept any key made there from holding `*`, `cerberus.*` or `cerberus.approve` (decision 0.1). *Superseded
+  2026-11-30 (plan revision 12, authority is grants):* KeyGuard no longer refuses any scope; it keeps the reserved
+  key names (`cerberus-cli`, `cerberus-mcp`) to one live key each on all three mint routes.
 - **`identity setup-link` and `identity recover`** are data commands (`needsData`), like `setup`: identity's
   `setup_offline` refusal names `setup-link`, so it has to work.
 - **No change needed:** the stdio scope check (Cerberus passes read, operate and admin with `mcp.scope:
@@ -77,7 +79,8 @@ Checked in the lab, with both binaries built from this branch (old pin and new) 
 - The new build started on it: migrations 0001 to 0006 recorded in `identity_schema`, the new tables created, the
   owner given the `owner` role in `default`. The owner signs in with the old password, and both keys answer
   `/api/whoami` with their scopes. A restart is a no-op.
-- Also seen on the new build: `POST /api/identity/me/keys` with `cerberus.approve` is 403 `scope_not_grantable`; a
+- Also seen on the new build: `POST /api/identity/me/keys` with `cerberus.approve` is 403 `scope_not_grantable`
+  (KeyGuard under decision 0.1; since revision 12 it is granted to a caller that holds it); a
   second delete of a revoked key is 204; `PUT /healthz` is 405; `/mcp` with a public `Host` is 403.
 - The old build started again on the migrated directory and still signs in and accepts the key, so a rollback
   across this pin does not need the database restored for identity.

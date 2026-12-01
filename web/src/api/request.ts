@@ -85,8 +85,3 @@ export function notAvailable(err: unknown): boolean {
   if (err.status === 404) return err.code !== "not_found"
   return err.status === 501 || (err.status === 403 && err.code === "route_not_mapped")
 }
-
-/** True when the caller is not a signed-in person: the person-only routes answer 403 user_required. */
-export function userRequired(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 403 && err.code === "user_required"
-}

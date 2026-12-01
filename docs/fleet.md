@@ -130,8 +130,8 @@ approval_id}`) to copy its own cerberus binary to each selected host's
 `~/.local/share/cerberus/fleet-probe/cerberus` over its ssh reach, verify the
 upload's sha256 and move it into place. Hosts of another OS or architecture and hosts
 already at this build are skipped. It is a gated, audited write
-(`host/fleet_stage_probe`): acknowledged, brakes and policy apply, and an approval the
-owner decided on the console is named with `--approval <id>`. Observe mode stages
+(`host/fleet_stage_probe`): acknowledged, brakes and policy apply, and an approval a
+holder of `cerberus.approve` decided is named with `--approval <id>`. Observe mode stages
 nothing (409 `observe_mode`). The inventory itself is a read (`host/fleet_inventory`).
 
 **MCP and the API.** The serving Cerberus answers the inventory at

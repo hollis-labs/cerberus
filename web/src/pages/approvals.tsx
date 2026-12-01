@@ -2,21 +2,26 @@ import { Button, Input, Pill } from "@hollis-labs/design-components"
 import { useIdentity } from "@hollis-labs/kit-identity/client"
 import { useEffect, useState } from "react"
 import { cerberus } from "../api/cerberus"
-import { userRequired } from "../api/request"
+import { ApiError } from "../api/request"
 import type { ApprovalInfo } from "../api/types"
 import { Loadable, messageOf, Page, Section, useLoad } from "./common"
 
 /**
- * Who may decide here. Approving is the owner's console identity session alone (decision 0.1): a
- * signed-in person whose scopes cover cerberus.approve. An API key or any other non-person caller
- * gets 403 user_required from the profile route; that hides the controls.
+ * Who may decide here: authority is the cerberus.approve grant, whoever holds it. The console
+ * shows the controls to a signed-in user whose effective scopes cover it; the server enforces the
+ * grant on every decide either way.
  */
 export type Approver =
   | { state: "checking" }
-  | { state: "person" }
-  | { state: "not-person"; reason: string }
+  | { state: "can-decide" }
+  | { state: "cannot-decide"; reason: string }
 
 const APPROVE = "cerberus.approve"
+
+/** True when scopes grant cerberus.approve: exactly, through `*`, or through `cerberus.*`. */
+export function coversApprove(scopes: readonly string[]): boolean {
+  return scopes.some((s) => s === APPROVE || s === "*" || s === "cerberus.*")
+}
 
 export function useApprover(): Approver {
   const { client } = useIdentity()
@@ -28,21 +33,21 @@ export function useApprover(): Approver {
       .then((p) => {
         if (!current) return
         if (!p) {
-          setA({ state: "not-person", reason: "You are signed out." })
-        } else if (p.scopes.includes("*") || p.scopes.includes(APPROVE)) {
-          setA({ state: "person" })
+          setA({ state: "cannot-decide", reason: "You are signed out." })
+        } else if (coversApprove(p.scopes)) {
+          setA({ state: "can-decide" })
         } else {
-          setA({ state: "not-person", reason: `Your account does not hold ${APPROVE}.` })
+          setA({ state: "cannot-decide", reason: `Your account does not hold ${APPROVE}.` })
         }
       })
       .catch((e: unknown) => {
         if (!current) return
         const code = (e as { code?: string }).code
         setA({
-          state: "not-person",
+          state: "cannot-decide",
           reason:
             code === "user_required"
-              ? "This session is not a signed-in person (an API key or a minted token): only the owner signed in to the console can approve."
+              ? `This session has no user profile to read its scopes from. A key holding ${APPROVE} can decide approvals through the API, CLI or MCP.`
               : messageOf(e),
         })
       })
@@ -76,7 +81,7 @@ export function approvalTarget(a: ApprovalInfo): string {
   return `${a.connector}.${a.operation}`
 }
 
-/** One approval with its decide and revoke controls, shown only to a person approver. */
+/** One approval with its decide and revoke controls, shown only to a holder of the grant. */
 export function ApprovalDetail({
   a,
   approver,
@@ -86,6 +91,7 @@ export function ApprovalDetail({
   approver: Approver
   onChanged: () => void
 }) {
+  // Typing the target is a confirmation for the person at the keyboard, not an authority check.
   const [typed, setTyped] = useState("")
   const [reason, setReason] = useState("")
   const [result, setResult] = useState("")
@@ -96,8 +102,8 @@ export function ApprovalDetail({
       onChanged()
     }).catch((e: unknown) =>
       setResult(
-        userRequired(e)
-          ? "Refused (403 user_required): only the owner signed in to the console can decide approvals."
+        e instanceof ApiError && e.status === 403
+          ? `Refused (403${e.code ? ` ${e.code}` : ""}): ${e.message}`
           : messageOf(e),
       ),
     )
@@ -122,7 +128,7 @@ export function ApprovalDetail({
           </>
         ) : null}
       </div>
-      {approver.state === "person" ? (
+      {approver.state === "can-decide" ? (
         <>
           {a.status === "pending" ? (
             <div className="stack">
@@ -142,10 +148,7 @@ export function ApprovalDetail({
                 <Button
                   disabled={typed !== target}
                   onClick={() =>
-                    act(
-                      cerberus.decideApproval(a.id, { approve: true, typed, reason }),
-                      "Approved.",
-                    )
+                    act(cerberus.decideApproval(a.id, { approve: true, reason }), "Approved.")
                   }
                 >
                   Approve
@@ -153,7 +156,7 @@ export function ApprovalDetail({
                 <Button
                   variant="outline"
                   onClick={() =>
-                    act(cerberus.decideApproval(a.id, { approve: false, typed, reason }), "Denied.")
+                    act(cerberus.decideApproval(a.id, { approve: false, reason }), "Denied.")
                   }
                 >
                   Deny
@@ -170,7 +173,7 @@ export function ApprovalDetail({
             </Button>
           ) : null}
         </>
-      ) : approver.state === "not-person" ? (
+      ) : approver.state === "cannot-decide" ? (
         <p role="note" className="text-fg-muted">
           Deciding is hidden: {approver.reason}
         </p>
