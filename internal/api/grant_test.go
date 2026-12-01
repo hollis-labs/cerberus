@@ -43,8 +43,8 @@ func keyCreators(_ context.Context, keyID string) (string, error) {
 var grantCallers = tokens{
 	// The owner's own key (the identity module names its creator as Parent), and a token minted
 	// from it (which names only the key).
-	"own-key":   {Verified: true, ID: "key:k_own", Kind: libauth.KindService, TokenID: "k_own", Parent: "user:u1", Display: "mine", Scopes: []string{ScopeRead, ScopeOperate, ScopeApprove}},
-	"own-token": {Verified: true, ID: "key:k_own", Kind: libauth.KindService, TokenID: "jti_own", Parent: "k_own", Scopes: []string{ScopeRead, ScopeApprove}},
+	"own-key":     {Verified: true, ID: "key:k_own", Kind: libauth.KindService, TokenID: "k_own", Parent: "user:u1", Display: "mine", Scopes: []string{ScopeRead, ScopeOperate, ScopeApprove}},
+	"own-token":   {Verified: true, ID: "key:k_own", Kind: libauth.KindService, TokenID: "jti_own", Parent: "k_own", Scopes: []string{ScopeRead, ScopeApprove}},
 	"owner":       {Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", Scopes: []string{"*"}},
 	"owner2":      {Verified: true, ID: "user:u2", Kind: "user", SessionID: "s2", Scopes: []string{"*"}},
 	"admin-user":  {Verified: true, ID: "user:u3", Kind: "user", SessionID: "s3", Scopes: []string{"cerberus.admin", ScopeUse, ScopeRead}},
