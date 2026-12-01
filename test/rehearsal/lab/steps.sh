@@ -266,26 +266,27 @@ s5_approval() {
   trap new_stop EXIT
   newcli identity key create --name rehearsal-operator --scope cerberus.read,cerberus.operate,cerberus.admin --out "$SW/scratch/op.key"
   newcli identity key create --name cerberus-mcp --scope cerberus.read,cerberus.operate,cerberus.admin --out "$SW/scratch/mcp.key"
-  check "no key can carry cerberus.approve" \
-    fails newcli identity key create --name bad --scope cerberus.approve --out "$SW/scratch/bad.key"
+  # Authority is grants (plan rev 12): any key may be granted cerberus.approve.
+  newcli identity key create --name rehearsal-approver --scope cerberus.read,cerberus.approve --out "$SW/scratch/approver.key" && _rc=0 || _rc=$?
+  check "a key can be granted cerberus.approve" test $_rc -eq 0
   new_serve supervise
-  local op mcp jar="$SW/scratch/owner.jar" out code apr
-  op="$(cat "$SW/scratch/op.key")"; mcp="$(cat "$SW/scratch/mcp.key")"
-  # The gated plan: a key asks to reload a staging resource; policy asks for a person's approval.
+  local op mcp approver jar="$SW/scratch/owner.jar" out code apr
+  op="$(cat "$SW/scratch/op.key")"; mcp="$(cat "$SW/scratch/mcp.key")"; approver="$(cat "$SW/scratch/approver.key")"
+  # The gated plan: a key asks to reload a staging resource; policy asks for an approval.
   out="$(curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $op" -H 'Content-Type: application/json' \
     -d '{"acknowledged":true}' "$SAPI/api/resources/cinder-api/reload")"
   echo "key reload: $out"
   apr="$(echo "$out" | grep -o 'apr_[0-9a-f]*' | head -1)"
   check "the gated reload answers approval_pending with an approval" test -n "$apr"
-  # Refused for a key, and for local trust (the MCP key; and MCP has no approve tool).
+  # Refused for a key without cerberus.approve, and with no credential.
   code="$(curl -s -o "$SW/scratch/key-decide.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $op" \
     -H 'Content-Type: application/json' -d '{"approve":true}' "$SAPI/api/approvals/$apr/decide")"
-  echo "decide with an API key: $code $(cat "$SW/scratch/key-decide.json")"
-  check "decide with an API key is refused (403)" test "$code" = 403
+  echo "decide with a key without cerberus.approve: $code $(cat "$SW/scratch/key-decide.json")"
+  check "decide with a key without cerberus.approve is refused (403)" test "$code" = 403
   code="$(curl -s -o "$SW/scratch/mcp-decide.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $mcp" \
     -H 'Content-Type: application/json' -d '{"approve":true}' "$SAPI/api/approvals/$apr/decide")"
-  echo "decide with the cerberus-mcp key: $code $(cat "$SW/scratch/mcp-decide.json")"
-  check "decide with the cerberus-mcp key is refused (403)" test "$code" = 403
+  echo "decide with the cerberus-mcp key (no cerberus.approve): $code $(cat "$SW/scratch/mcp-decide.json")"
+  check "decide with the cerberus-mcp key, not granted approve, is refused (403)" test "$code" = 403
   code="$(curl -s -o "$SW/scratch/anon-decide.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
     -d '{"approve":true}' "$SAPI/api/approvals/$apr/decide")"
   echo "decide with no credential: $code"
@@ -296,16 +297,17 @@ s5_approval() {
   tools="$(jq -r '.[]' "$SW/scratch/mcp-tools.json" 2>/dev/null | tr '\n' ' ' || true)"
   echo "MCP tools: $(echo "$tools" | wc -w)"
   check "local trust: the MCP tool list is served" test -n "$tools"
-  check "local trust: no MCP tool approves or decides" fails grep -E -q 'approve|decide' <<< "$tools"
-  # The owner's identity session approves.
+  check "MCP serves the decide tool (cerberus_approval_decide)" grep -q -w cerberus_approval_decide <<< "$tools"
+  # The owner still signs in to the console.
   code="$(curl -s -c "$jar" -o "$SW/scratch/login.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H "Origin: $SAPI" -H 'X-Requested-With: XMLHttpRequest' \
     -d "$(jq -cn --arg p "$REHEARSAL_OWNER_PASSWORD" '{username:"owner", password:$p}')" "$SAPI/api/login")"
   echo "owner sign-in: $code"
   check "the owner signs in" test "$code" = 200
-  code="$(curl -s -b "$jar" -o "$SW/scratch/owner-decide.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    -H "Origin: $SAPI" -H 'X-Requested-With: XMLHttpRequest' -d '{"approve":true,"reason":"rehearsal"}' "$SAPI/api/approvals/$apr/decide")"
-  echo "decide as the owner's session: $code $(cat "$SW/scratch/owner-decide.json")"
-  check "the owner's session approves (200)" test "$code" = 200
+  # A key granted cerberus.approve approves.
+  code="$(curl -s -o "$SW/scratch/approver-decide.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $approver" \
+    -H 'Content-Type: application/json' -d '{"approve":true,"reason":"rehearsal"}' "$SAPI/api/approvals/$apr/decide")"
+  echo "decide with the key granted cerberus.approve: $code $(cat "$SW/scratch/approver-decide.json")"
+  check "a key granted cerberus.approve approves (200)" test "$code" = 200
   out="$(curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $op" -H 'Content-Type: application/json' \
     -d "{\"acknowledged\":true,\"approval_id\":\"$apr\"}" "$SAPI/api/resources/cinder-api/reload")"
   echo "key retry with the approval: $out"
@@ -314,7 +316,7 @@ s5_approval() {
   new_stop
   echo "systemctl writes the fake backend absorbed:"; cat "$SHIMLOG" 2>/dev/null || true
   newcli audit verify && _rc=0 || _rc=$?
-  check "new's audit verify passes after the approval" test $_rc -eq 0
+  check "new's audit verify passes after the approval (grant seal)" test $_rc -eq 0
 }
 
 # --- step 6: export-legacy onto copy 2, then old's audit verify ----------------------------------
