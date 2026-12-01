@@ -221,7 +221,7 @@ new_stop() {
   for i in $(seq 1 20); do pgrep -f "^$NEWBIN serve" >/dev/null || break; sleep 0.25; done
   # Any dev session new started from the copy (supervise mode) is the rehearsal's own process.
   local p
-  for p in "$SW"/data-1/pids/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done
+  for p in "$SW"/data-1/pids/*.pid; do [ -f "$p" ] && { kill "$(cat "$p")" 2>/dev/null || true; }; done
   true
 }
 
@@ -459,7 +459,8 @@ s7_standby() {
   check "read-only standby: the main chain, anchor and main.db unchanged" cmp -s "$SW/c3b-before.txt" "$SW/c3b-during.txt"
   old_on_copy_stop 3
   xargs -r kill < "$SW/decoys.txt" 2>/dev/null || true
-  for p in "$(copy_tree 3)"/pids/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done
+  # A session process may already have exited; a failed kill must not fail the step under set -e.
+  for p in "$(copy_tree 3)"/pids/*.pid; do [ -f "$p" ] && { kill "$(cat "$p")" 2>/dev/null || true; }; done
   true
 }
 
