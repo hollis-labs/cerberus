@@ -33,7 +33,11 @@ Deploy flow (each step is logged; any failure stops):
    run of the build workflow (`gh run list --workflow build.yml --commit <sha40> --status
    success`); no green run, no deploy. `--run ID` needs a successful run. `--latest-green`
    takes the newest successful run on `--branch`. The artifact is fetched with
-   `gh run download <id> -R <repo> -n <app>-<sha12>` into `<root>/cache/<app>/run-<id>`.
+   `gh run download <id> -R <repo> -n <app>-<sha12>` into a fresh temp dir beside
+   `<root>/cache/<app>/run-<id>`, checked against its `SHA256SUMS` (every listed file) and
+   renamed into place atomically. Concurrent runs (two dry runs, say) do not collide: when
+   another run placed the dir first, it is verified and used; an incomplete one left by an
+   interrupted older download is replaced.
    `--from-file` uses a local tarball and needs no GitHub access.
 2. **Verify.** `SHA256SUMS` (next to the tarball, or `--sums`) must list the tarball and
    `build-info.json` (when present) and the hashes must match, or the deploy is refused.
@@ -41,8 +45,9 @@ Deploy flow (each step is logged; any failure stops):
    links and devices) and select the target: `--target`, else the one whose `hosts`
    contains this host name and whose `when` matches the tarball's os/arch.
 4. **Preflight** in the listed order (see kinds below).
-5. **Install**: copy to `<install_root>/<version>/<binary>` (0755, with `deploy.yaml` and
-   `build-info.json`), write unit drop-ins, flip every symlink atomically (temp link, then
+5. **Install**: copy to `<install_root>/<version>/<binary>` (0755, with `deploy.yaml`,
+   `build-info.json` and the target's declared `files`) through a staging dir renamed into
+   place, write unit drop-ins, flip every symlink atomically (temp link, then
    rename), record state, keep the last 3 versions.
 6. **Restart** the ordered list, then **health-check** the ordered list.
 7. **Roll back automatically** on any failure after the first flip: relink the previous
@@ -90,12 +95,49 @@ expanded in paths. `restart` and `health` take a list or, for one entry, a singl
 | `targets[].install_root` | absolute (or `~/`) directory holding `<version>/` dirs |
 | `targets[].backup_dir` | optional; default `<install_root>/.fleet-install/backups/<UTC time>_<version>` (mode 0700) |
 | `targets[].symlinks[].path` | paths flipped to `<install_root>/<version>/<binary>`; an existing regular file is kept once as `<path>.pre-fleet-install` and becomes the legacy rollback point |
+| `targets[].files[].path` | optional; extra files or directories from the tarball installed into the release dir beside the binary (see below) |
 | `targets[].unit_dropins[]` | `{unit, name, content}` written to `~/.config/systemd/user/<unit>.d/<name>.conf` only when the content differs, then `systemctl --user daemon-reload` |
 | `targets[].preflight[]` | see kinds |
 | `targets[].restart[]` | see modes |
 | `targets[].health[]` | see health |
 
 Template variables in `dest`: `{backup_dir} {version} {sha12} {app} {os} {arch} {install_dir}`.
+
+### Declared files (`files`)
+
+By default a release holds only the binary, `deploy.yaml` and `build-info.json`. A target
+that needs more of the tarball lists it:
+
+```yaml
+targets:
+  - id: linux
+    binary: exo
+    files:
+      - path: runner          # a directory: copied recursively
+      - path: share/exo.conf  # a single file
+```
+
+* `path` is relative to the tarball's top directory (where `deploy.yaml` is) and is installed
+  at the same relative path in the release dir, so `runner/` lands in
+  `<install_root>/<version>/runner/`, beside the binary the symlinks point at.
+* Paths must be local (`filepath.IsLocal`): no absolute path, no `..`, no backslash, not `.`.
+  They must not overlap each other or name the binary, `deploy.yaml` or `build-info.json`.
+* Only regular files and directories are installed. A symlink anywhere on the way to or inside
+  a declared path is refused (whether its target stays in the tarball or escapes it), as is
+  any other file type. A declared path missing from the tarball refuses the deploy (exit 3)
+  before preflight runs, so nothing is backed up or installed.
+* Files keep their tarball permission bits, executable bits included, with group/other write
+  removed (setuid, setgid and sticky are never kept; the owner can always read). Directories
+  are 0755.
+* Everything is staged with the binary and moved into place before the symlink flip. A
+  re-deploy of the same version is skipped only when the binary **and** every declared file
+  (sha256 and mode, and no file added or removed) are identical; a changed asset with an
+  identical binary reinstalls the release.
+* Each release dir has its own copy, so `rollback` (manual or automatic) relinks the old
+  release together with its own files; pruning removes whole release dirs.
+* `--dry-run` lists every file it would place, with its mode.
+
+A target without `files` behaves exactly as before.
 
 ### Preflight kinds
 
@@ -154,7 +196,8 @@ operator-run cerberus restart (`--restart-done`). One line is printed to stderr.
 * `--from-file` lets a machine without GitHub access install a tarball copied from one
   that has (copy `SHA256SUMS` along).
 * Extraction refuses path traversal, absolute paths, links and devices, and caps the
-  total size.
+  total size. Declared `files` are checked again (local paths, no symlinks, regular files and
+  directories only) before anything is installed.
 * Backups are 0600 in a 0700 directory. Database restores are manual, by design.
 * On macOS/APFS a concurrent reader of a symlink can briefly get `EINVAL` while it is
   renamed over (verified with a bare rename loop); on Linux the flip is atomic for readers.

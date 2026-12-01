@@ -120,15 +120,18 @@ func ExtractTarGz(tarball, dest string) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
-			mode := os.FileMode(0o644)
-			if h.Mode&0o111 != 0 {
-				mode = 0o755
-			}
+			// The entry's permission bits are kept (declared files are installed with them),
+			// minus group/other write; the owner can always read the extracted copy.
+			mode := installMode(os.FileMode(h.Mode&0o777)) | 0o400
 			out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err != nil {
 				return fmt.Errorf("tarball rejected: %v", err)
 			}
 			if _, err := io.Copy(out, io.LimitReader(tr, h.Size)); err != nil {
+				out.Close()
+				return err
+			}
+			if err := out.Chmod(mode); err != nil { // exact mode, whatever the umask
 				out.Close()
 				return err
 			}

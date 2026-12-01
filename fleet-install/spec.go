@@ -48,6 +48,7 @@ type Target struct {
 	InstallRoot string      `yaml:"install_root"`
 	BackupDir   string      `yaml:"backup_dir"`
 	Symlinks    []Symlink   `yaml:"symlinks"`
+	Files       []File      `yaml:"files"`
 	UnitDropins []Dropin    `yaml:"unit_dropins"`
 	Preflight   []Preflight `yaml:"preflight"`
 	Restart     RestartList `yaml:"restart"`
@@ -56,6 +57,37 @@ type Target struct {
 
 type Symlink struct {
 	Path string `yaml:"path"`
+}
+
+// File is an extra path from the tarball installed into the release dir beside the binary:
+// a file, or a directory copied recursively. Path is relative to the tarball's top dir and is
+// installed at the same relative path under <install_root>/<version>/.
+type File struct {
+	Path string `yaml:"path"`
+}
+
+// reservedReleaseNames are written into every release dir by fleet-install itself.
+var reservedReleaseNames = map[string]bool{"deploy.yaml": true, "build-info.json": true}
+
+// validateFilePath checks a declared files[].path: local, no "..", no backslash, not the
+// release root. It returns the cleaned, slash-separated path.
+func validateFilePath(p string) (string, error) {
+	if p == "" {
+		return "", fmt.Errorf("required")
+	}
+	if strings.Contains(p, "\\") || !filepath.IsLocal(p) {
+		return "", fmt.Errorf("%q must be a relative path inside the tarball (no absolute path, no \"..\")", p)
+	}
+	for _, el := range strings.Split(filepath.ToSlash(p), "/") {
+		if el == ".." {
+			return "", fmt.Errorf("%q must not contain \"..\"", p)
+		}
+	}
+	c := filepath.ToSlash(filepath.Clean(p))
+	if c == "." {
+		return "", fmt.Errorf("%q names the whole tarball; name a file or directory inside it", p)
+	}
+	return c, nil
 }
 
 type Dropin struct {
@@ -204,6 +236,26 @@ func (s *Spec) Validate() []string {
 			if !(strings.HasPrefix(l.Path, "/") || strings.HasPrefix(l.Path, "~/")) {
 				add("%s.symlinks[%d].path: %q must be absolute (or start with ~/)", p, j, l.Path)
 			}
+		}
+		var declared []string
+		for j, f := range t.Files {
+			q := fmt.Sprintf("%s.files[%d].path", p, j)
+			c, err := validateFilePath(f.Path)
+			if err != nil {
+				add("%s: %v", q, err)
+				continue
+			}
+			first, _, _ := strings.Cut(c, "/")
+			if first == t.Binary || reservedReleaseNames[first] {
+				add("%s: %q would overwrite %s, which fleet-install places itself", q, f.Path, first)
+				continue
+			}
+			for _, o := range declared {
+				if c == o || strings.HasPrefix(c, o+"/") || strings.HasPrefix(o, c+"/") {
+					add("%s: %q overlaps %q (declared twice)", q, f.Path, o)
+				}
+			}
+			declared = append(declared, c)
 		}
 		for j, d := range t.UnitDropins {
 			q := fmt.Sprintf("%s.unit_dropins[%d]", p, j)

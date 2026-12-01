@@ -77,18 +77,9 @@ func (d *Deps) Fetch(ctx context.Context, app string, s Source) (*Fetched, error
 		}
 		sha12 = run.HeadSHA[:12]
 		name := ExpandTemplate(s.Artifact, map[string]string{"sha12": sha12, "app": app})
-		dir = filepath.Join(s.CacheDir, app, fmt.Sprintf("run-%d", run.DatabaseID))
-		// Always download fresh: a dry run (or an earlier attempt) leaves the same run's files here
-		// and `gh run download` refuses to overwrite them.
-		if err := os.RemoveAll(dir); err != nil {
-			return nil, fail(ExitFail, "cache dir: %v", err)
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fail(ExitFail, "cache dir: %v", err)
-		}
-		d.say("download: gh run download %d -R %s -n %s -> %s", run.DatabaseID, s.Repo, name, dir)
-		if _, err := d.Run.Run(ctx, "gh", "run", "download", fmt.Sprint(run.DatabaseID), "-R", s.Repo, "-n", name, "-D", dir); err != nil {
-			return nil, fail(ExitFail, "artifact download failed: %v", err)
+		dir, err = d.downloadRun(ctx, s, app, run.DatabaseID, name)
+		if err != nil {
+			return nil, err
 		}
 		sumsPath = findFile(dir, "SHA256SUMS")
 		if sumsPath == "" {
@@ -137,6 +128,92 @@ func (d *Deps) Fetch(ctx context.Context, app string, s Source) (*Fetched, error
 	}
 	d.say("verify: %s sha256 ok", filepath.Base(tarball))
 	return f, nil
+}
+
+// downloadRun fetches a run's artifact into <cache>/<app>/run-<id> safely when several
+// fleet-install processes run at once. Each download goes into its own temp dir beside the
+// destination, is checked against its SHA256SUMS, and is renamed into place atomically. When
+// another run got there first, the existing dir is verified and used; one that fails the check
+// (an interrupted older download) is moved aside and replaced. A run's artifact never changes,
+// so any complete copy is as good as another.
+func (d *Deps) downloadRun(ctx context.Context, s Source, app string, runID int64, name string) (string, error) {
+	parent := filepath.Join(s.CacheDir, app)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", fail(ExitFail, "cache dir: %v", err)
+	}
+	final := filepath.Join(parent, fmt.Sprintf("run-%d", runID))
+	tmp, err := os.MkdirTemp(parent, fmt.Sprintf(".run-%d.tmp-*", runID))
+	if err != nil {
+		return "", fail(ExitFail, "cache dir: %v", err)
+	}
+	defer os.RemoveAll(tmp) // a no-op once renamed into place
+	d.say("download: gh run download %d -R %s -n %s -> %s", runID, s.Repo, name, final)
+	if _, err := d.Run.Run(ctx, "gh", "run", "download", fmt.Sprint(runID), "-R", s.Repo, "-n", name, "-D", tmp); err != nil {
+		return "", fail(ExitFail, "artifact download failed: %v", err)
+	}
+	if findFile(tmp, "SHA256SUMS") == "" {
+		return "", fail(ExitFail, "downloaded artifact has no SHA256SUMS")
+	}
+	if err := verifyCacheDir(tmp); err != nil {
+		return "", fail(ExitRefused, "downloaded artifact: %v", err)
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		rerr := os.Rename(tmp, final) // replaces only a missing or empty dir
+		if rerr == nil {
+			return final, nil
+		}
+		if _, err := os.Lstat(final); err != nil {
+			if os.IsNotExist(err) {
+				continue // it went away between the two calls; try again
+			}
+			return "", fail(ExitFail, "cache dir: %v", rerr)
+		}
+		if verifyCacheDir(final) == nil {
+			return final, nil
+		}
+		// Incomplete or foreign contents: move them aside (a unique name, so two runs cannot
+		// collide here either) and try the rename again.
+		aside, err := os.MkdirTemp(parent, fmt.Sprintf(".run-%d.stale-*", runID))
+		if err != nil {
+			return "", fail(ExitFail, "cache dir: %v", err)
+		}
+		if err := os.Rename(final, filepath.Join(aside, "run")); err != nil && !os.IsNotExist(err) {
+			os.RemoveAll(aside)
+			return "", fail(ExitFail, "cache dir: cannot replace %s: %v", final, err)
+		}
+		os.RemoveAll(aside)
+	}
+	return "", fail(ExitFail, "cache dir: could not place %s", final)
+}
+
+// verifyCacheDir checks a downloaded artifact dir: SHA256SUMS is present, lists at least one
+// file, and every file it lists is there with the right hash.
+func verifyCacheDir(dir string) error {
+	sumsPath := findFile(dir, "SHA256SUMS")
+	if sumsPath == "" {
+		return fmt.Errorf("no SHA256SUMS")
+	}
+	sums, err := ParseSums(sumsPath)
+	if err != nil {
+		return fmt.Errorf("SHA256SUMS: %v", err)
+	}
+	if len(sums) == 0 {
+		return fmt.Errorf("SHA256SUMS lists no files")
+	}
+	names := make([]string, 0, len(sums))
+	for n := range sums {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if !filepath.IsLocal(n) || filepath.Base(n) != n {
+			return fmt.Errorf("SHA256SUMS: unexpected name %q", n)
+		}
+		if err := VerifySum(sums, filepath.Join(filepath.Dir(sumsPath), n)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *Deps) resolveRun(ctx context.Context, s Source) (*ghRun, error) {
