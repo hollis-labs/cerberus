@@ -4,8 +4,10 @@
 // different module than their resource's source, descriptor copies the registry
 // does not load, and resources expected to run that do not.
 //
-// It is pure: the caller supplies the inventory, the declared resources and
-// the descriptor files it found; the package decides nothing about delivery.
+// It is pure: the caller supplies the inventory (the serving Cerberus's, from
+// GET /api/fleet/inventory), the declared resources and the descriptor files it
+// found; the package decides nothing about delivery. Main's d054c1b, moved off
+// cerbapi onto the inventory's types in internal/hostmon.
 package fleetaudit
 
 import (
@@ -17,9 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hollis-labs/cerberus/internal/cerbapi"
 	"github.com/hollis-labs/cerberus/internal/config"
 	"github.com/hollis-labs/cerberus/internal/fleetprobe"
+	"github.com/hollis-labs/cerberus/internal/hostmon"
 )
 
 // Schema identifies the audit report format.
@@ -85,7 +87,7 @@ type Options struct {
 }
 
 // Run audits an inventory.
-func Run(inv *cerbapi.FleetInventory, o Options) []Finding {
+func Run(inv *hostmon.FleetInventory, o Options) []Finding {
 	if o.BehindThreshold <= 0 {
 		o.BehindThreshold = 20
 	}
@@ -96,9 +98,9 @@ func Run(inv *cerbapi.FleetInventory, o Options) []Finding {
 	var local *fleetprobe.Report
 	for _, h := range inv.Hosts {
 		switch h.Status {
-		case cerbapi.FleetHostUnreachable, cerbapi.FleetHostError:
+		case hostmon.FleetHostUnreachable, hostmon.FleetHostError:
 			add(Medium, KindHostUnreachable, h.Name, h.Name, h.Status, h.Reason)
-		case cerbapi.FleetHostNoProbe:
+		case hostmon.FleetHostNoProbe:
 			add(Low, KindNoProbe, h.Name, h.Name, "", h.Reason)
 		}
 		r := h.Report
@@ -248,7 +250,7 @@ func buildOf(a *fleetprobe.Artifact) string {
 	return a.Go.Module + "@" + rev + " (" + a.Path + ")"
 }
 
-func isLocalReport(h cerbapi.FleetHost) bool {
+func isLocalReport(h hostmon.FleetHost) bool {
 	// The local host is probed in process with attribution; remote reports
 	// carry no resource IDs.
 	for _, s := range h.Report.Services {

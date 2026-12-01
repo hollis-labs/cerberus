@@ -30,7 +30,7 @@ copied to a host and run there.
 | Flag / variable | Default | Meaning |
 |---|---|---|
 | `--bin-dir` | `~/.local/bin` | Installed-binary directories to report (repeatable). |
-| `CERBERUS_FLEET_BIN_DIRS` | unset | Colon-separated default for `--bin-dir`. |
+| `CERBERUS_FLEET_BIN_DIRS` | unset | Colon-separated default for `--bin-dir`. The probe runs on fleet hosts with no Cerberus config, so it keeps this variable; the serving Cerberus's inventory reads `cerberus.fleet.bin_dirs` instead. |
 | `--system-units` | `true` | Include system-manager services whose executable is not part of the OS. |
 | `--no-health` | `false` | Skip health GETs (3 s timeout each). |
 | `--no-registry` | `false` | Skip resource attribution. |
@@ -103,33 +103,42 @@ executables that differ across hosts:
 | `BEHIND` | Commits on the repository's default branch that the build lacks, with the first merged pull requests it lacks (`3 (#321 #320 #319)`). `-` when unknown. |
 | `DRIFT` | The same executable (name and module) at different builds on two or more hosts. |
 
-The local host is probed in process, with resource attribution and health. Other
+The inventory runs in the serving Cerberus (`GET /api/fleet/inventory`); the CLI and
+the MCP tool read it from there. The serving host is probed in process, with resource
+attribution and health. Other
 hosts are probed over their `reach.ssh` with a fixed command that runs the staged
 probe; a host without one reports `no_probe` with the command to stage it, and a
 host with no ssh reach reports `no_reach`. Hosts are probed six at a time with a
 90-second limit each. Results are cached for a minute (`--refresh` probes again).
 
 `BEHIND` is computed on the controller from local checkouts: Go modules found under
-`CERBERUS_FLEET_REPO_ROOTS` (colon-separated; default `~/dev`), compared with each
+`cerberus.fleet.repo_roots` in the config (a list; default `["~/dev"]`; main's
+`CERBERUS_FLEET_REPO_ROOTS`), compared with each
 checkout's last fetch of `origin`'s default branch. The probe never contacts a git
 remote, so fetch your checkouts for current numbers. A revision missing from the
 local checkout is reported with a note rather than a count.
 
 **Per-host binary directories.** A host's `fleet.bin_dirs` label in `hosts.yaml`
 (colon-separated) names the installed-binary directories reported there; without
-it the probe's default (`~/.local/bin`) applies. On the local host,
-`CERBERUS_FLEET_BIN_DIRS` is the fallback.
+it the probe's default (`~/.local/bin`) applies. On the serving host,
+`cerberus.fleet.bin_dirs` (default `["~/.local/bin"]`; main's `CERBERUS_FLEET_BIN_DIRS`)
+is the fallback.
 
-**Staging.** `fleet stage-probe --ack` copies the running cerberus binary to each
-selected host's `~/.local/share/cerberus/fleet-probe/cerberus` over its ssh reach,
-verifies the upload's sha256 and moves it into place. Hosts of another OS or
-architecture and hosts already at this build are skipped. It is an audited write
-(`host/fleet_stage_probe`); the inventory itself is a read (`host/fleet_inventory`).
+**Staging.** `fleet stage-probe --ack` asks the serving Cerberus
+(`POST /api/fleet/stage-probe`, `cerberus.admin`, body `{hosts, role, acknowledged,
+approval_id}`) to copy its own cerberus binary to each selected host's
+`~/.local/share/cerberus/fleet-probe/cerberus` over its ssh reach, verify the
+upload's sha256 and move it into place. Hosts of another OS or architecture and hosts
+already at this build are skipped. It is a gated, audited write
+(`host/fleet_stage_probe`): acknowledged, brakes and policy apply, and an approval the
+owner decided on the console is named with `--approval <id>`. Observe mode stages
+nothing (409 `observe_mode`). The inventory itself is a read (`host/fleet_inventory`).
 
-**MCP and the daemon.** The daemon serves the inventory at `GET /v1/fleet/inventory`
-(`hosts`, `role`, `refresh` query parameters) and as the `cerberus_fleet_inventory`
-tool. The CLI reads through the daemon when it serves the route and falls back to
-running the inventory in process.
+**MCP and the API.** The serving Cerberus answers the inventory at
+`GET /api/fleet/inventory` (`hosts`, `role`, `refresh` query parameters;
+`cerberus.read`; main's socket served `GET /v1/fleet/inventory`) and as the
+`cerberus_fleet_inventory` tool. The CLI needs the serving Cerberus: there is no
+in-process fallback.
 
 ## Audit
 
@@ -156,7 +165,7 @@ cerberus fleet audit --notify-command 'mail -s "$FLEET_AUDIT_SUBJECT" ops@exampl
 
 Each finding has an ID that stays the same while the problem does (same host,
 subject and build). The last run's IDs are kept in `--state-dir` (default
-`~/.cerberus/fleet-audit/state.json`), so each run marks findings `new` and lists
+`<data dir>/fleet-audit/state.json`; main kept them in `~/.cerberus/fleet-audit`), so each run marks findings `new` and lists
 the IDs `resolved` since; every run's report is kept in `reports/` (the last 30).
 `--notify-command` runs only when there is something new, with `sh -c`, the
 summary on stdin and the subject in `FLEET_AUDIT_SUBJECT`, so a daily timer stays
@@ -170,7 +179,6 @@ own scheduler, for example a systemd user timer:
 # ~/.config/systemd/user/cerberus-fleet-audit.service
 [Service]
 Type=oneshot
-Environment=CERBERUS_FLEET_REPO_ROOTS=%h/src
 ExecStart=%h/.local/bin/cerberus fleet audit --new --notify-command 'your-notifier'
 
 # ~/.config/systemd/user/cerberus-fleet-audit.timer

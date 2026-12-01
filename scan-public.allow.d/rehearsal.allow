@@ -1,0 +1,6 @@
+# test/rehearsal is the slice 10c rehearsal harness (CW-20261115-0114). It runs only inside the lab
+# container, whose non-root user is the made-up `operator` (test/lab). No real path or credential.
+# Lines are RULE-ID PATH-GLOB REASON; allowlisted findings are still printed by the scan.
+
+home-path-linux test/rehearsal/* the lab container's made-up user home and paths built under a scratch HOME; not a real user
+secret-assignment test/rehearsal/lab/demo.sh the demo's connector-secrets.yaml binding: a keyring:// reference to a random value the demo stores in the lab keyring; not a credential

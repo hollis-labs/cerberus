@@ -496,8 +496,12 @@ From D2 to D9, nobody runs the `cerberus` CLI against old except the `$LEGACY` v
    - Set `mode: supervise` in the override file, then `$LEGACY resource apply cerberus-substrate --ack` (the old CLI has no `start`) and
      `$LEGACY resource status cerberus-substrate`.
    - New loads the plugins and starts the host monitor.
-   - `$NEW resource apply <id> --ack` for exactly the ids in `~/.cerberus/standby.d/sessions.json`.
-   - New's first monitor pass also starts the down, unpaused `auto_restart` sessions reviewed at D1, as old would.
+   - New's first monitor pass, as it starts, starts the down, unpaused `auto_restart` sessions reviewed at D1, and any
+     session in `sessions.json` that is also `auto_restart`, as old would.
+   - `$NEW resource apply <id> --ack` for the ids in `~/.cerberus/standby.d/sessions.json` that are not running by
+     then (an apply of a running session answers `already running` and changes nothing). The step then checks the
+     state: after one monitor interval every listed session, and every D1 session left unpaused, is running
+     (rehearsal finding, 2026-11-30).
 8. Point the CLI on `PATH` at `$NEW` (atomic rename). Old is unaffected: it runs from `$LEGACY`.
 9. Apply the tachyon (CW-20261114-0144) and tether sysop (CW-20261114-0145) changes, the proxy entry and the backup
    job's path list. The override already carries the public name in the allowed hosts and `identity.trusted_proxy:

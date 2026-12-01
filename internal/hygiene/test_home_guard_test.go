@@ -26,10 +26,10 @@ func TestEveryTestPackageRunsUnderAScratchHome(t *testing.T) {
 			// Go does not include nested modules in go test ./.... Their own
 			// workflows own their test isolation; this guard owns Cerberus core.
 			if p != root {
-				if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
+				if _, serr := os.Stat(filepath.Join(p, "go.mod")); serr == nil {
 					return filepath.SkipDir
-				} else if !os.IsNotExist(err) {
-					return err
+				} else if !os.IsNotExist(serr) {
+					return serr
 				}
 			}
 			switch d.Name() {

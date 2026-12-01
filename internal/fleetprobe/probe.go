@@ -2,6 +2,7 @@ package fleetprobe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -115,7 +116,7 @@ func Probe(ctx context.Context, opts Options) (*Report, error) {
 		}(u)
 	}
 	if cs, err := containers(ctx); err != nil {
-		if err != errNoDocker {
+		if !errors.Is(err, errNoDocker) {
 			mu.Lock()
 			r.Warnings = append(r.Warnings, "docker: "+err.Error())
 			mu.Unlock()
@@ -332,7 +333,7 @@ func probeHealth(ctx context.Context, services []Service, refs []ResourceRef, ti
 				var resp *http.Response
 				if resp, err = client.Do(req); err == nil {
 					h.Status = resp.StatusCode
-					resp.Body.Close()
+					_ = resp.Body.Close() // only the status is read
 				}
 			}
 			if err != nil {

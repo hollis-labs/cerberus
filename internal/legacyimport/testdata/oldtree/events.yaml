@@ -1,0 +1,16 @@
+export:
+  enabled: true
+  grace_seconds: 90
+  interval_seconds: 10
+  hub:
+    enabled: false
+ops:
+  enabled: true
+  endpoint: http://127.0.0.1:9/mcp
+  token_file: ~/.config/ops/operator.token
+  retries: 1
+  map:
+    resources:
+      web: {ops_id: web-ops, workstream_id: "workstream:01TESTWORKSTREAM"}
+    projects:
+      demo: {ops_id: demo-ops}

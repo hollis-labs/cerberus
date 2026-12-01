@@ -56,7 +56,7 @@ func loadHashCache(path string) *hashCache {
 	if path == "" {
 		return c
 	}
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := os.ReadFile(path); err == nil { //nolint:gosec // G304: the probe's own hash cache, at the path its caller chose
 		_ = json.Unmarshal(b, &c.entries)
 	}
 	return c
@@ -105,11 +105,11 @@ func (c *hashCache) digest(open string, fi os.FileInfo) (string, error) {
 			return d, nil
 		}
 	}
-	f, err := os.Open(open)
+	f, err := os.Open(open) //nolint:gosec // G304: hashing the executables a probe found is what it is for
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -281,7 +281,7 @@ func readGit(ctx context.Context, dir string) *GitInfo {
 func stripCredentials(u string) string {
 	if i := strings.Index(u, "://"); i >= 0 {
 		rest := u[i+3:]
-		if at := strings.Index(rest, "@"); at >= 0 && (strings.Index(rest, "/") < 0 || at < strings.Index(rest, "/")) {
+		if at, slash := strings.Index(rest, "@"), strings.Index(rest, "/"); at >= 0 && (slash < 0 || at < slash) {
 			return u[:i+3] + rest[at+1:]
 		}
 	}
@@ -326,7 +326,7 @@ func SelfBuild() *GoBuild {
 	return goBuild(bi)
 }
 
-// releaseOf recognises the layout <...>/releases/<app>/<version>/<file>.
+// releaseOf recognizes the layout <...>/releases/<app>/<version>/<file>.
 func releaseOf(path string) *Release {
 	parts := strings.Split(filepath.Clean(path), string(filepath.Separator))
 	for i := len(parts) - 4; i >= 0; i-- {
@@ -338,11 +338,11 @@ func releaseOf(path string) *Release {
 }
 
 func readHead(path string, n int) []byte {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // G304: reading the head of a file the probe found (a script or binary) is what it is for
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only
 	buf := make([]byte, n)
 	m, _ := io.ReadFull(f, buf)
 	return buf[:m]

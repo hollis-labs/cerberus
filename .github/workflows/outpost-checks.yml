@@ -2,7 +2,7 @@ name: Outpost
 
 on:
   push:
-    branches: [main]
+    branches: [main, substrate-port]
     paths:
       - 'outpost/**'
       - '.github/workflows/outpost-checks.yml'

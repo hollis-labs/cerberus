@@ -3,18 +3,20 @@ package fleetaudit
 import (
 	"testing"
 
-	"github.com/hollis-labs/cerberus/internal/cerbapi"
 	"github.com/hollis-labs/cerberus/internal/config"
 	"github.com/hollis-labs/cerberus/internal/fleetprobe"
+	"github.com/hollis-labs/cerberus/internal/hostmon"
+	"github.com/hollis-labs/cerberus/internal/secrets"
 	"github.com/hollis-labs/cerberus/internal/testhome"
 )
 
-// TestMain keeps these tests out of the operator's home (internal/testhome).
-func TestMain(m *testing.M) { testhome.Main(m) }
+// TestMain keeps these tests out of the operator's home (internal/testhome) and off the OS
+// credential store (fleetaudit links internal/secrets through internal/hostmon).
+func TestMain(m *testing.M) { secrets.MockStoreForTests(); testhome.Main(m) }
 
 func n(i int) *int { return &i }
 
-func inventory() *cerbapi.FleetInventory {
+func inventory() *hostmon.FleetInventory {
 	goArt := func(path, mod, rev string, dirty bool) *fleetprobe.Artifact {
 		return &fleetprobe.Artifact{Path: path, Kind: fleetprobe.ArtifactGo, SHA256: "ab", Go: &fleetprobe.GoBuild{Module: mod, Revision: rev, Modified: dirty, ModuleVersion: "(devel)"}}
 	}
@@ -24,9 +26,9 @@ func inventory() *cerbapi.FleetInventory {
 	slightly.Upstream = &fleetprobe.Upstream{Branch: "origin/main", Behind: n(2)}
 	replaced := goArt("/srv/bin/caster", "m/caster", "3333333333333333", false)
 	replaced.ReplacedOnDisk = true
-	return &cerbapi.FleetInventory{
-		Hosts: []cerbapi.FleetHost{
-			{Name: "hub", Status: cerbapi.FleetHostOK, Report: &fleetprobe.Report{Host: "hub", Services: []fleetprobe.Service{
+	return &hostmon.FleetInventory{
+		Hosts: []hostmon.FleetHost{
+			{Name: "hub", Status: hostmon.FleetHostOK, Report: &fleetprobe.Report{Host: "hub", Services: []fleetprobe.Service{
 				{Kind: fleetprobe.KindSystemdUser, Name: "u-torque", ResourceID: "hub-torque", Artifact: goArt("/srv/bin/torque", "m/torque", "4444444444444444", true)},
 				{Kind: fleetprobe.KindSystemdUser, Name: "u-tether", ResourceID: "hub-tether", Artifact: goArt("/srv/bin/tether", "m/tether", "", false)},
 				{Kind: fleetprobe.KindSystemdUser, Name: "u-hadron", ResourceID: "hub-hadron", Artifact: behind},
@@ -34,8 +36,8 @@ func inventory() *cerbapi.FleetInventory {
 				{Kind: fleetprobe.KindSystemdUser, Name: "u-caster", ResourceID: "caster", Artifact: replaced},
 				{Kind: fleetprobe.KindSystemdUser, Name: "u-gw", ResourceID: "llm-gateway", Artifact: goArt("/srv/bin/gw", "m/station", "5555555555555555", false)},
 			}}},
-			{Name: "w1", Status: cerbapi.FleetHostUnreachable, Reason: "ssh: handshake failed"},
-			{Name: "w2", Status: cerbapi.FleetHostNoProbe, Reason: "no probe staged"},
+			{Name: "w1", Status: hostmon.FleetHostUnreachable, Reason: "ssh: handshake failed"},
+			{Name: "w2", Status: hostmon.FleetHostNoProbe, Reason: "no probe staged"},
 		},
 		Drift: []fleetprobe.Drift{{Name: "tether", Module: "m/tether", Builds: map[string][]string{"a": {"hub"}, "b": {"w3"}}}},
 	}

@@ -1,0 +1,53 @@
+// A minimal managed connector plugin for the rehearsal demo, built against the OLD build's
+// pkg/plugin and plugin SDK. The harness copies this file onto a checkout of main as
+// cmd/rh-fakeplugin/main.go and builds it with -ldflags "-X main.pluginID=<id>". It has one
+// read operation, ping, and touches nothing.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+
+	plugin "github.com/hollis-labs/cerberus/pkg/plugin"
+	"github.com/hollis-labs/libs/mcp/plugin-mcp/plugin-sdk/subprocess"
+)
+
+var pluginID = "rh-fake"
+
+const pluginVersion = "0.1.0"
+
+type fake struct{ loaded bool }
+
+func (p *fake) Init(context.Context, subprocess.InitParams) (subprocess.InitResult, error) {
+	return subprocess.InitResult{ID: pluginID, Name: "Rehearsal fake " + pluginID, Version: pluginVersion,
+		Description: "rehearsal demo plugin", Protocol: subprocess.ProtocolVersion, CapabilityContract: 1}, nil
+}
+
+func (p *fake) Load(context.Context) (subprocess.LoadResult, error) {
+	p.loaded = true
+	return subprocess.LoadResult{}, nil
+}
+
+func (p *fake) Unload(context.Context) error { p.loaded = false; return nil }
+
+func (p *fake) Health(context.Context) (subprocess.HealthStatus, error) {
+	if !p.loaded {
+		return subprocess.HealthStatus{OK: false, Message: "not loaded"}, nil
+	}
+	return subprocess.HealthStatus{OK: true, Message: "ready"}, nil
+}
+
+func (p *fake) MCPCallTool(_ context.Context, req subprocess.MCPCallRequest) (subprocess.MCPCallResult, error) {
+	if req.ToolName != plugin.ToolNameForOperation(pluginID, "ping") {
+		return subprocess.MCPCallResult{}, fmt.Errorf("unsupported tool %q", req.ToolName)
+	}
+	return subprocess.MCPCallResult{Content: json.RawMessage(`{"pong":true}`)}, nil
+}
+
+func main() {
+	if err := subprocess.Serve(&fake{}); err != nil {
+		os.Exit(1)
+	}
+}

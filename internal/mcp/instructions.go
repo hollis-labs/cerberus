@@ -3,19 +3,13 @@ package mcp
 import (
 	"fmt"
 
-	gmcp "github.com/hollis-labs/libs/mcp/plugin-mcp/go-mcp/server"
-
 	"github.com/hollis-labs/cerberus/internal/policy"
 )
 
-// WithInstructions sets the instructions a client is sent at connect.
-func WithInstructions(text string) Option { return gmcp.WithInstructions(text) }
-
-// Instructions is what an MCP client is told at connect: what Cerberus is,
-// and the posture its calls are evaluated under (section 13: an agent must
-// not be able to mistake a permissive install for a secure one). It is
-// fixed for the connection; a posture changed later reaches the client when
-// it reconnects.
+// Instructions is what an MCP client is told at connect (main's text): what Cerberus is, and
+// the posture its calls are evaluated under (section 13: an agent must not be able to mistake
+// a permissive install for a secure one). The server is built once per process, so a posture
+// changed later reaches clients when the serving process, or `cerberus mcp`, restarts.
 func Instructions(p policy.PostureSummary) string {
 	posture := p.String()
 	if p.Global == "" {

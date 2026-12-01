@@ -1,0 +1,41 @@
+schema_version: "1"
+id: @ID@
+version: 0.1.0
+protocol: plugin-sdk/subprocess
+runtime: subprocess
+entrypoint:
+    command: bin/@ID@
+cerberus:
+    connector:
+        api_version: cerberus.connector/v1
+        kind: Connector
+        id: @ID@
+        version: 0.1.0
+        resource_types:
+            - service
+        capabilities:
+            can_health: true
+        config:
+            secrets:
+                - name: api_token
+                  description: A made-up token the demo keeps in the keyring.
+                  env: CERBERUS_@UID@_API_TOKEN
+                  required: false
+        operations:
+            - name: ping
+              description: Answer pong.
+              input_schema:
+                type: object
+                additionalProperties: false
+                properties:
+                    resource:
+                        type: string
+              effect: read
+              target:
+                kind: @ID@.service
+                from:
+                    - resource
+              preview: none
+              output: structured
+              cost: none
+              local_fs: none

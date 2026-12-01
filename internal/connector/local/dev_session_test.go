@@ -187,3 +187,19 @@ func TestActivateBuiltReplacesOwnedRunningDevSession(t *testing.T) {
 		t.Fatalf("old build still running: old=%d new=%d %v", before, after, err)
 	}
 }
+
+// A launch's process identity does not depend on ps being on the daemon's PATH: the unit's PATH
+// may not carry the system directories, and without the identity every session reads unknown.
+func TestProcessStartIdentityWithoutPSOnPATH(t *testing.T) {
+	if _, err := resolveSystemTool("ps"); err != nil {
+		t.Skip("no ps on this machine")
+	}
+	want := processStartIdentity(os.Getpid())
+	if want == "" {
+		t.Fatal("no identity with ps on PATH")
+	}
+	t.Setenv("PATH", t.TempDir())
+	if got := processStartIdentity(os.Getpid()); got != want {
+		t.Fatalf("with an empty PATH: %q, want %q", got, want)
+	}
+}

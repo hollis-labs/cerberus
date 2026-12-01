@@ -1,67 +1,89 @@
-package mcp
+package mcp_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/hollis-labs/cerberus/internal/cerbapi"
-	contract "github.com/hollis-labs/cerberus/pkg/connector"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/hollis-labs/substrate/module"
+	smcp "github.com/hollis-labs/substrate/modules/mcp"
+
+	"github.com/hollis-labs/cerberus/internal/admin"
+	"github.com/hollis-labs/cerberus/internal/admin/admintest"
+	"github.com/hollis-labs/cerberus/internal/api"
+	"github.com/hollis-labs/cerberus/internal/audit"
+	"github.com/hollis-labs/cerberus/internal/config"
+	"github.com/hollis-labs/cerberus/internal/gate"
+	"github.com/hollis-labs/cerberus/internal/gate/gatetest"
+	cmcp "github.com/hollis-labs/cerberus/internal/mcp"
+	"github.com/hollis-labs/cerberus/internal/pluginhost"
+	"github.com/hollis-labs/cerberus/internal/target"
+	contract "github.com/hollis-labs/cerberus/pkg/connector"
 )
 
-// pluginDaemon is the daemon as the generator sees it: managed plugins with
-// their exposure, their definitions, and the admin lane that runs a call.
-type pluginDaemon struct {
-	fakeSocketProgressClient
-
+// pluginLane is the serving Cerberus as the generator sees it over a Backend: managed plugins
+// with their exposure, their definitions, and the operations route that runs a call.
+type pluginLane struct {
 	mu      sync.Mutex
-	plugins []cerbapi.ManagedPluginConnectorState
+	plugins []admin.PluginState
 	defs    []contract.Definition
 	listErr error
-	execErr error
-	calls   []cerbapi.ExternalConnectorOperationArgs
-	// data is what an operation returns; {"ok": true} when nil.
-	data any
+	refusal *cmcp.Refusal
+	calls   []map[string]any
+	paths   []string
 }
 
-func (d *pluginDaemon) ListManagedPlugins(context.Context) ([]cerbapi.ManagedPluginConnectorState, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return append([]cerbapi.ManagedPluginConnectorState(nil), d.plugins...), d.listErr
-}
-
-func (d *pluginDaemon) ListConnectors(context.Context) ([]contract.Definition, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return append([]contract.Definition(nil), d.defs...), nil
-}
-
-func (d *pluginDaemon) ExecuteConnectorOperation(_ context.Context, args cerbapi.ExternalConnectorOperationArgs) (cerbapi.ExternalConnectorOperationResult, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.calls = append(d.calls, args)
-	if d.execErr != nil {
-		return cerbapi.ExternalConnectorOperationResult{}, d.execErr
+func roundTrip(in, out any) error {
+	data, err := json.Marshal(in)
+	if err != nil {
+		return err
 	}
-	data := d.data
-	if data == nil {
-		data = map[string]any{"ok": true}
+	return json.Unmarshal(data, out)
+}
+
+func (l *pluginLane) Do(_ context.Context, method, path string, in, out any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case method == http.MethodGet && path == "/plugins/connectors":
+		if l.listErr != nil {
+			return l.listErr
+		}
+		return roundTrip(l.plugins, out)
+	case method == http.MethodGet && path == "/connectors":
+		return roundTrip(l.defs, out)
+	case method == http.MethodPost && strings.HasPrefix(path, "/connectors/"):
+		var body map[string]any
+		if err := roundTrip(in, &body); err != nil {
+			return err
+		}
+		l.calls, l.paths = append(l.calls, body), append(l.paths, path)
+		if l.refusal != nil {
+			return l.refusal
+		}
+		return roundTrip(map[string]any{"connector": "demo", "data": map[string]any{"ok": true}}, out)
 	}
-	return cerbapi.ExternalConnectorOperationResult{Connector: args.Connector, Operation: args.Operation, Data: data}, nil
+	return errors.New("unexpected call " + method + " " + path)
 }
 
-func (d *pluginDaemon) expose(names ...string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.plugins[0].MCPExpose = names
+func (l *pluginLane) expose(loaded bool, names ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.plugins[0].Loaded, l.plugins[0].MCPExpose = loaded, names
 }
 
-// demoDefinition is what ListConnectors returns for a plugin: the manifest's
-// effective contract, so an operation that declares no effect reads as exec.
+// demoDefinition is what GET /api/connectors answers for a plugin: the manifest's effective
+// contract, so an operation that declares no effect reads as exec.
 func demoDefinition() contract.Definition {
 	return contract.DefinitionFromManifest(contract.Manifest{
 		APIVersion: contract.ManifestAPIVersion, Kind: "Connector", ID: "demo", Version: "1",
@@ -71,228 +93,310 @@ func demoDefinition() contract.Definition {
 			{Name: "delete_thing", Description: "Delete a thing.", Effect: contract.EffectDestructive, Preview: contract.PreviewPlugin, Target: contract.TargetDescriptor{Kind: "demo.thing"},
 				InputSchema: contract.ObjectSchema(map[string]any{"id": contract.StringSchema("Thing id.")}, "id")},
 			{Name: "legacy", Description: "No effect declared.", InputSchema: contract.ObjectSchema(map[string]any{})},
-			{Name: "status", Description: "Collides with nothing yet.", Effect: contract.EffectRead, InputSchema: contract.ObjectSchema(map[string]any{})},
+			{Name: "health", Description: "Collides with a catalog tool.", Effect: contract.EffectRead, InputSchema: contract.ObjectSchema(map[string]any{})},
+			{Name: "clash", Effect: contract.EffectRead, InputSchema: contract.ObjectSchema(map[string]any{"dry_run": map[string]any{"type": "boolean"}})},
 		},
 	})
 }
 
-func newPluginDaemon(loaded bool, expose ...string) *pluginDaemon {
-	return &pluginDaemon{
-		plugins: []cerbapi.ManagedPluginConnectorState{{ID: "demo", Loaded: loaded, MCPExpose: expose}},
+func newPluginLane(loaded bool, expose ...string) *pluginLane {
+	return &pluginLane{
+		plugins: []admin.PluginState{{ID: "demo", Loaded: loaded, MCPExpose: expose}},
 		defs:    []contract.Definition{demoDefinition()},
 	}
 }
 
-func toolNames(tools []Tool) []string {
-	names := make([]string, len(tools))
-	for i, t := range tools {
-		names[i] = t.Name
+// pluginApp is the MCP app with the catalog registered over b and a syncer for its plugin tools.
+func pluginApp(t *testing.T, b cmcp.Backend) (*module.App, *cmcp.PluginToolSync) {
+	t.Helper()
+	app := mcpApp(t)
+	if err := cmcp.Register(app, b); err != nil {
+		t.Fatal(err)
 	}
-	return names
+	syncer, err := cmcp.NewPluginToolSync(app, b, cmcp.ReservedToolNames(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app, syncer
 }
 
-// Default-deny: nothing is generated for a plugin that exposes nothing, or
-// for exposure on a plugin that is not loaded.
-func TestPluginToolsNotEnabledAreNotListed(t *testing.T) {
-	for name, daemon := range map[string]*pluginDaemon{
-		"loaded, nothing exposed":   newPluginDaemon(true),
-		"exposed but not loaded":    newPluginDaemon(false, "list_things"),
-		"no managed plugins at all": {defs: []contract.Definition{demoDefinition()}},
+// listedPluginTools are the tools a session lists that are not the catalog's.
+func listedPluginTools(t *testing.T, cs *mcpsdk.ClientSession) map[string]*mcpsdk.Tool {
+	t.Helper()
+	catalog := cmcp.ReservedToolNames()
+	out := map[string]*mcpsdk.Tool{}
+	for tool, err := range cs.Tools(context.Background(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !catalog[tool.Name] {
+			out[tool.Name] = tool
+		}
+	}
+	return out
+}
+
+func keys[V any](m map[string]V) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// Default-deny: nothing is generated for a plugin that exposes nothing, or for exposure on a
+// plugin that is not loaded.
+func TestPluginToolsNotExposedAreNotServed(t *testing.T) {
+	for name, lane := range map[string]*pluginLane{
+		"loaded, nothing exposed": newPluginLane(true),
+		"exposed but not loaded":  newPluginLane(false, "list_things"),
+		"no managed plugins":      {defs: []contract.Definition{demoDefinition()}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			set, err := PluginTools(context.Background(), daemon, nil)
-			if err != nil || len(set.Tools) != 0 {
-				t.Fatalf("tools = %v, err = %v; want none", toolNames(set.Tools), err)
+			app, syncer := pluginApp(t, lane)
+			if err := syncer.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if served := syncer.Served(); len(served) != 0 {
+				t.Fatalf("served %v", served)
+			}
+			cs := connect(t, app, stdioScopes)
+			if got := listedPluginTools(t, cs); len(got) != 0 {
+				t.Fatalf("listed %v", keys(got))
+			}
+			if out, isErr := call(t, cs, "cerberus_demo_list_things", map[string]any{}); !isErr {
+				t.Fatalf("an unexposed operation answered: %s", out)
 			}
 		})
 	}
 }
 
-// An enabled operation is listed under cerberus_<plugin>_<op>, with hints
-// derived from its contract and the host's arguments where the contract calls
-// for them.
-func TestPluginToolsEnabledAreListedWithDerivedHints(t *testing.T) {
-	set, err := PluginTools(context.Background(), newPluginDaemon(true, "list_things", "delete_thing", "legacy"), nil)
+// An exposed operation is served as cerberus_<plugin>_<op>, main's name, description, schema
+// and hints: hints from the effective contract, the host's arguments where the contract calls
+// for them. A name the catalog holds and a definition declaring a host argument are refused.
+func TestPluginToolsExposedAreServedAsMain(t *testing.T) {
+	lane := newPluginLane(true, "list_things", "delete_thing", "legacy", "health", "clash", "missing")
+	app, _ := pluginApp(t, lane)
+	// A plugin whose id is a catalog tool's prefix (a plugin "resource" exposing "list") would
+	// shadow it; demo's health stands in for one here.
+	reserved := cmcp.ReservedToolNames()
+	reserved["cerberus_demo_health"] = true
+	var logged []string
+	syncer, err := cmcp.NewPluginToolSync(app, lane, reserved, func(f string, a ...any) {
+		logged = append(logged, f)
+	})
 	if err != nil {
-		t.Fatalf("PluginTools: %v", err)
+		t.Fatal(err)
 	}
-	byName := map[string]Tool{}
-	for _, tool := range set.Tools {
-		byName[tool.Name] = tool
+	set, err := cmcp.PluginTools(context.Background(), app, lane, reserved)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(byName) != 3 {
-		t.Fatalf("tools = %v, want exactly the three exposed", toolNames(set.Tools))
-	}
-
-	for name, op := range map[string]string{"cerberus_demo_list_things": "list_things", "cerberus_demo_delete_thing": "delete_thing", "cerberus_demo_legacy": "legacy"} {
-		tool, ok := byName[name]
-		if !ok {
-			t.Fatalf("%s not generated", name)
+	refused := strings.Join(set.Refused, "\n")
+	for _, want := range []string{
+		"cerberus_demo_health, which a built-in tool already is",
+		`"dry_run", which the host adds itself`,
+		`exposes "missing", which its definition does not declare`,
+	} {
+		if !strings.Contains(refused, want) {
+			t.Errorf("refusals lack %q:\n%s", want, refused)
 		}
-		want := contract.HintsFor(mustOperation(t, op))
-		got := contract.ToolHints{ReadOnly: tool.ReadOnlyHint, Destructive: tool.DestructiveHint, Idempotent: tool.IdempotentHint, OpenWorld: tool.OpenWorldHint}
+	}
+	if err = syncer.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(logged) == 0 {
+		t.Error("nothing logged")
+	}
+	cs := connect(t, app, stdioScopes)
+	tools := listedPluginTools(t, cs)
+	if len(tools) != 3 {
+		t.Fatalf("listed %v, want the three valid exposures", keys(tools))
+	}
+	props := func(name string) map[string]any {
+		tool := tools[name]
+		if tool == nil {
+			t.Fatalf("%s not listed", name)
+		}
+		schema, _ := tool.InputSchema.(map[string]any)
+		p, _ := schema["properties"].(map[string]any)
+		return p
+	}
+	for name, op := range map[string]string{"cerberus_demo_list_things": "list_things", "cerberus_demo_delete_thing": "delete_thing", "cerberus_demo_legacy": "legacy"} {
+		o, _ := demoDefinition().Operation(op)
+		want := contract.HintsFor(o)
+		a := tools[name].Annotations
+		got := contract.ToolHints{ReadOnly: a.ReadOnlyHint, Destructive: a.DestructiveHint != nil && *a.DestructiveHint,
+			Idempotent: a.IdempotentHint, OpenWorld: a.OpenWorldHint != nil && *a.OpenWorldHint}
 		if got != want {
 			t.Errorf("%s hints = %+v, want %+v from the contract", name, got, want)
 		}
 	}
-
-	read := byName["cerberus_demo_list_things"]
-	if !read.ReadOnlyHint || read.DestructiveHint {
-		t.Errorf("a read is not read-only: %+v", read)
+	if d := tools["cerberus_demo_list_things"].Description; d != "List things. (plugin demo, effect read)" {
+		t.Errorf("description %q", d)
 	}
-	props := schemaProps(t, read)
-	if _, ok := props["acknowledged"]; ok {
-		t.Error("a read must not take acknowledged")
+	read := props("cerberus_demo_list_things")
+	for _, arg := range []string{"acknowledged", "dry_run", "approval_id"} {
+		if _, ok := read[arg]; ok {
+			t.Errorf("a read without a preview takes %q", arg)
+		}
 	}
-	if _, ok := props["dry_run"]; ok {
-		t.Error("an op without a preview must not take dry_run")
-	}
-
-	destructive := schemaProps(t, byName["cerberus_demo_delete_thing"])
-	for _, arg := range []string{"id", "dry_run", "acknowledged"} {
+	destructive := props("cerberus_demo_delete_thing")
+	for _, arg := range []string{"id", "dry_run", "acknowledged", "approval_id"} {
 		if _, ok := destructive[arg]; !ok {
 			t.Errorf("delete_thing lacks %q", arg)
 		}
 	}
+	if _, ok := props("cerberus_demo_legacy")["acknowledged"]; !ok || !strings.Contains(tools["cerberus_demo_legacy"].Description, "effect exec") {
+		t.Errorf("an op with no effect must read as exec: %+v", tools["cerberus_demo_legacy"])
+	}
 
-	// A gap reads as exec: it needs acknowledgment, and its hints say so.
-	legacy := byName["cerberus_demo_legacy"]
-	if legacy.ReadOnlyHint || !legacy.DestructiveHint {
-		t.Errorf("an op with no effect must read as exec: %+v", legacy)
+	// A call goes to the operations route with the host's arguments lifted out of the config.
+	out, isErr := call(t, cs, "cerberus_demo_delete_thing", map[string]any{"id": "t-1", "dry_run": true, "acknowledged": true, "approval_id": "a-1"})
+	if isErr || !strings.Contains(out, `"ok": true`) {
+		t.Fatalf("call: %v %s", isErr, out)
 	}
-	if _, ok := schemaProps(t, legacy)["acknowledged"]; !ok {
-		t.Error("an op with no effect must take acknowledged")
-	}
-	if !strings.Contains(legacy.Description, "effect exec") {
-		t.Errorf("description should name the effective effect: %q", legacy.Description)
+	lane.mu.Lock()
+	body, path := lane.calls[0], lane.paths[0]
+	lane.mu.Unlock()
+	cfg, _ := body["config"].(map[string]any)
+	if path != "/connectors/demo/operations/delete_thing" || body["dry_run"] != true || body["acknowledged"] != true || body["approval_id"] != "a-1" ||
+		len(cfg) != 1 || cfg["id"] != "t-1" {
+		t.Fatalf("call %s %v", path, body)
 	}
 }
 
-func schemaProps(t *testing.T, tool Tool) map[string]any {
-	t.Helper()
-	schema, ok := tool.InputSchema.(map[string]any)
-	if !ok {
-		t.Fatalf("%s input schema is %T", tool.Name, tool.InputSchema)
-	}
-	props, _ := schema["properties"].(map[string]any)
-	return props
-}
-
-func mustOperation(t *testing.T, name string) contract.Operation {
-	t.Helper()
-	op, ok := demoDefinition().Operation(name)
-	if !ok {
-		t.Fatalf("no operation %q", name)
-	}
-	return op
-}
-
-// A generated tool never takes a hand-written tool's name.
-func TestPluginToolCollisionIsRefused(t *testing.T) {
-	reserved := map[string]bool{"cerberus_demo_status": true}
-	set, err := PluginTools(context.Background(), newPluginDaemon(true, "status", "list_things"), reserved)
-	if err != nil {
+// A gated call answers main's structured refusal, the approval and its next step in the
+// result's text, which is what reaches the model.
+func TestPluginToolGatedCallNamesTheNextStep(t *testing.T) {
+	lane := newPluginLane(true, "delete_thing")
+	lane.refusal = &cmcp.Refusal{Status: 409, Code: string(gate.CodeApprovalPending), Message: "demo delete_thing needs an approval",
+		Approval: &gate.ApprovalRef{ID: "ap-1", ApproveWith: "the console", Channel: "out_of_band"}}
+	app, syncer := pluginApp(t, lane)
+	if err := syncer.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(toolNames(set.Tools), ",") != "cerberus_demo_list_things" {
-		t.Fatalf("tools = %v, want the colliding one left out", toolNames(set.Tools))
-	}
-	if len(set.Refused) != 1 || !strings.Contains(set.Refused[0], "cerberus_demo_status, which a built-in tool already is") {
-		t.Fatalf("refused = %v", set.Refused)
-	}
-}
-
-// The real hand-written list is what reserves names in production.
-func TestReservedToolNamesCoverAllTools(t *testing.T) {
-	reserved := ReservedToolNames(AllTools(fakeSocketProgressClient{}))
-	for _, name := range []string{"cerberus_health", "cerberus_ssh_exec", "cerberus_docker_ps"} {
-		if !reserved[name] {
-			t.Errorf("%s is not reserved", name)
-		}
+	cs := connect(t, app, stdioScopes)
+	out, isErr := call(t, cs, "cerberus_demo_delete_thing", map[string]any{"id": "t-1", "acknowledged": true})
+	if !isErr || !strings.Contains(out, `"code":"approval_pending"`) || !strings.Contains(out, "cerberus_approval_wait with id ap-1") ||
+		!strings.Contains(out, "approval_id ap-1") {
+		t.Fatalf("gated call: %v %s", isErr, out)
 	}
 }
 
-// A manifest argument named like a host argument would make the call
-// ambiguous, so that tool is not generated.
-func TestPluginToolWithHostArgumentNameIsRefused(t *testing.T) {
-	daemon := newPluginDaemon(true, "clash")
-	daemon.defs = []contract.Definition{contract.DefinitionFromManifest(contract.Manifest{
-		APIVersion: contract.ManifestAPIVersion, Kind: "Connector", ID: "demo", Version: "1",
-		Operations: []contract.ManifestOperation{{Name: "clash", Effect: contract.EffectRead,
-			InputSchema: contract.ObjectSchema(map[string]any{"dry_run": map[string]any{"type": "boolean"}})}},
-	})}
-	set, _ := PluginTools(context.Background(), daemon, nil)
-	if len(set.Tools) != 0 || len(set.Refused) != 1 || !strings.Contains(set.Refused[0], `"dry_run", which the host adds itself`) {
-		t.Fatalf("tools = %v, refused = %v", toolNames(set.Tools), set.Refused)
-	}
-}
-
-// A call goes through the admin lane with the host's arguments lifted out of
-// the operation's config.
-func TestPluginToolCallsTheAdminLane(t *testing.T) {
-	daemon := newPluginDaemon(true, "delete_thing")
-	set, _ := PluginTools(context.Background(), daemon, nil)
-	cs := connectTools(t, set.Tools...)
-	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "cerberus_demo_delete_thing",
-		Arguments: map[string]any{"id": "t-1", "dry_run": true, "acknowledged": true}})
-	if err != nil || res.IsError {
-		t.Fatalf("call: %v, isError=%v %s", err, res != nil && res.IsError, resultText(res))
-	}
-	if len(daemon.calls) != 1 {
-		t.Fatalf("calls = %+v", daemon.calls)
-	}
-	call := daemon.calls[0]
-	if call.Connector != "demo" || call.Operation != "delete_thing" || !call.DryRun || !call.Acknowledged {
-		t.Fatalf("call = %+v", call)
-	}
-	if _, leaked := call.Config["dry_run"]; leaked || call.Config["id"] != "t-1" || len(call.Config) != 1 {
-		t.Fatalf("config = %v, want only the operation's own arguments", call.Config)
-	}
-}
-
-// A refusal from the admin lane reaches the client as isError, message intact.
-func TestPluginToolRefusalSetsIsError(t *testing.T) {
-	daemon := newPluginDaemon(true, "delete_thing")
-	daemon.execErr = &cerbapi.ExternalConnectorError{Code: cerbapi.ExternalConnectorAckRequired, Connector: "demo", Operation: "delete_thing",
-		Err: errors.New("destructive operation delete_thing " + ackRefusal)}
-	set, _ := PluginTools(context.Background(), daemon, nil)
-	cs := connectTools(t, set.Tools...)
-	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "cerberus_demo_delete_thing", Arguments: map[string]any{"id": "t-1"}})
-	if err != nil {
-		t.Fatalf("call: %v", err)
-	}
-	if !res.IsError || !strings.Contains(resultText(res), ackRefusal) {
-		t.Fatalf("isError=%v %s", res.IsError, resultText(res))
-	}
-}
-
-// The served list follows the daemon: a newly exposed op appears, a withdrawn
-// one goes, and a client is told through tools/list_changed. A daemon that
-// cannot be asked leaves the served set alone.
-func TestPluginToolSyncFollowsTheDaemon(t *testing.T) {
-	daemon := newPluginDaemon(true, "list_things")
-	srv := NewServer("cerberus", "test")
-	// As in production, hand-written tools are registered before any client
-	// connects. That is what makes the server advertise tools.listChanged,
-	// which a client needs to see at connect to subscribe to changes.
-	static := NewCerberusHealthTool(fakeSocketProgressClient{})
-	srv.RegisterTool(static)
-	syncer := NewPluginToolSync(srv, daemon, map[string]bool{static.Name: true}, nil)
-
-	changed := make(chan struct{}, 8)
-	serverT, clientT := mcpsdk.NewInMemoryTransports()
-	ss, err := srv.SDKServer().Connect(context.Background(), serverT, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ss.Close() })
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, &mcpsdk.ClientOptions{
+// The served list follows the serving Cerberus: an exposed op appears, a withdrawn one goes,
+// a client is told through tools/list_changed, an unreachable server leaves the set alone, and
+// an unloaded plugin's tools go.
+func TestPluginToolSyncFollowsTheServer(t *testing.T) {
+	lane := newPluginLane(true, "list_things")
+	app, syncer := pluginApp(t, lane)
+	changed := make(chan struct{}, 16)
+	cs := connectWith(t, app, &mcpsdk.ClientOptions{
 		ToolListChangedHandler: func(context.Context, *mcpsdk.ToolListChangedRequest) { changed <- struct{}{} },
 	})
-	// The client opens its subscriptions/listen stream without waiting for
-	// it, so Connect returns before the server has registered the
-	// subscription, and a change made in that window notifies no one. The
-	// server acknowledges once it is registered; wait for that.
+	awaitChange := func() {
+		t.Helper()
+		select {
+		case <-changed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no tools/list_changed notification")
+		}
+	}
+	listed := func() string {
+		t.Helper()
+		names := keys(listedPluginTools(t, cs))
+		return strings.Join(names, ",")
+	}
+	if err := syncer.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	awaitChange()
+	if got := listed(); got != "cerberus_demo_list_things" {
+		t.Fatalf("listed %q", got)
+	}
+	lane.expose(true, "delete_thing")
+	if err := syncer.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	awaitChange()
+	if got := listed(); got != "cerberus_demo_delete_thing" {
+		t.Fatalf("after re-exposure, listed %q", got)
+	}
+	lane.mu.Lock()
+	lane.listErr = errors.New("the serving Cerberus is unreachable")
+	lane.mu.Unlock()
+	if err := syncer.Reconcile(context.Background()); err == nil {
+		t.Fatal("Reconcile hid the error")
+	}
+	if got := strings.Join(syncer.Served(), ","); got != "cerberus_demo_delete_thing" {
+		t.Fatalf("an unreachable server changed the served set: %s", got)
+	}
+	lane.mu.Lock()
+	lane.listErr = nil
+	lane.mu.Unlock()
+	lane.expose(false, "delete_thing")
+	if err := syncer.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	awaitChange()
+	if got := listed(); got != "" {
+		t.Fatalf("an unloaded plugin's tools are listed: %s", got)
+	}
+}
+
+// A connector tool tells the client how its operation goes, as main did: progress under
+// connector:<id>:<op>, 0 of 2 then 2 of 2.
+func TestConnectorToolsSendProgress(t *testing.T) {
+	lane := newPluginLane(true, "list_things")
+	app, syncer := pluginApp(t, lane)
+	if err := syncer.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var got []string
+	cs := connectWith(t, app, &mcpsdk.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *mcpsdk.ProgressNotificationClientRequest) {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, req.Params.ProgressToken.(string)+" "+req.Params.Message)
+		},
+	})
+	if out, isErr := call(t, cs, "cerberus_demo_list_things", map[string]any{}); isErr {
+		t.Fatal(out)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n >= 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := "connector:demo:list_things Validating connector operation,connector:demo:list_things Connector operation completed"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("progress %v, want %s", got, want)
+	}
+}
+
+// connectWith connects a client with opts over stdio under the stdio scopes.
+func connectWith(t *testing.T, app *module.App, opts *mcpsdk.ClientOptions) *mcpsdk.ClientSession {
+	t.Helper()
+	srvIn, cliOut := io.Pipe()
+	cliIn, srvOut := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	go func() {
+		_ = smcp.ServeStdio(ctx, app, smcp.StdioOptions{In: srvIn, Out: srvOut, LocalTrust: true, LocalScopes: stdioScopes, Notice: io.Discard})
+		_ = srvOut.Close()
+	}()
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "t", Version: "1"}, opts)
+	// The client opens its subscriptions/listen stream without waiting for it, so Connect
+	// returns before the server registered the subscription, and a change made in that window
+	// notifies no one. The server acknowledges once it is registered; wait for that.
 	subscribed := make(chan struct{})
 	var once sync.Once
 	client.AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
@@ -303,162 +407,136 @@ func TestPluginToolSyncFollowsTheDaemon(t *testing.T) {
 			return next(ctx, method, req)
 		}
 	})
-	cs, err := client.Connect(context.Background(), clientT, nil)
+	cs, err := client.Connect(ctx, &mcpsdk.IOTransport{Reader: cliIn, Writer: cliOut}, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
-	select {
-	case <-subscribed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server never acknowledged the tools/list_changed subscription")
-	}
-
-	listed := func() []string {
-		res, err := cs.ListTools(context.Background(), nil)
-		if err != nil {
-			t.Fatalf("ListTools: %v", err)
-		}
-		var names []string
-		for _, tool := range res.Tools {
-			if tool.Name != static.Name {
-				names = append(names, tool.Name)
-			}
-		}
-		return names
-	}
-	awaitChange := func() {
+	if opts != nil && opts.ToolListChangedHandler != nil {
 		select {
-		case <-changed:
-		case <-time.After(2 * time.Second):
-			t.Fatal("no tools/list_changed notification")
+		case <-subscribed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the server never acknowledged the tools/list_changed subscription")
 		}
 	}
-
-	if err := syncer.Reconcile(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	awaitChange()
-	if got := strings.Join(listed(), ","); got != "cerberus_demo_list_things" {
-		t.Fatalf("listed = %s", got)
-	}
-
-	daemon.expose("delete_thing")
-	if err := syncer.Reconcile(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	awaitChange()
-	if got := strings.Join(listed(), ","); got != "cerberus_demo_delete_thing" {
-		t.Fatalf("after re-exposure, listed = %s", got)
-	}
-
-	daemon.mu.Lock()
-	daemon.listErr = errors.New("daemon unreachable")
-	daemon.mu.Unlock()
-	if err := syncer.Reconcile(context.Background()); err == nil {
-		t.Fatal("Reconcile hid the daemon error")
-	}
-	if got := strings.Join(syncer.Served(), ","); got != "cerberus_demo_delete_thing" {
-		t.Fatalf("an unreachable daemon changed the served set: %s", got)
-	}
-
-	daemon.mu.Lock()
-	daemon.listErr = nil
-	daemon.plugins[0].Loaded = false
-	daemon.mu.Unlock()
-	if err := syncer.Reconcile(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	awaitChange()
-	if got := listed(); len(got) != 0 {
-		t.Fatalf("an unloaded plugin's tools are still listed: %v", got)
-	}
+	return cs
 }
 
-// A client told of changes is told once more as soon as its subscription
-// is acknowledged (CERB-GAP-888): the go-sdk client does not wait for the
-// subscription, so a change made between Connect and it would otherwise
-// reach no one. Here nothing changes, and the client still hears, and a
-// tool exposed before it could have subscribed is in the list it takes.
-func TestSubscribingClientIsToldToListAgain(t *testing.T) {
-	daemon := newPluginDaemon(true, "list_things")
-	srv := NewServer("cerberus", "test")
-	static := NewCerberusHealthTool(fakeSocketProgressClient{})
-	srv.RegisterTool(static)
-	syncer := NewPluginToolSync(srv, daemon, map[string]bool{static.Name: true}, nil)
-
-	changed := make(chan struct{}, 8)
-	serverT, clientT := mcpsdk.NewInMemoryTransports()
-	ss, err := srv.SDKServer().Connect(context.Background(), serverT, nil)
+// The generated tools end to end on the real admin lane, with a third-party plugin built from
+// source and loaded from an adopted root: only the operations cerberus.connectors exposes are
+// served; the read runs and a credential the host resolved for the plugin never reaches the
+// result; a write on a production target stops at the approval gate for the stdio local
+// principal (read, operate, admin, never approve), with the next step in the text, and nothing
+// ran; a principal without cerberus.admin is refused before the lane; the tools go when the
+// plugin is unloaded.
+func TestPluginToolsOnTheAdminLane(t *testing.T) {
+	// A value the host resolves for the plugin, built here so it reads as no literal credential.
+	resolved := strings.Join([]string{"resolved", "by", "the", "host", "0123456789"}, "-")
+	dir := t.TempDir()
+	binary, err := admintest.BuildEcho(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ss.Close() })
-	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, &mcpsdk.ClientOptions{
-		ToolListChangedHandler: func(context.Context, *mcpsdk.ToolListChangedRequest) { changed <- struct{}{} },
-	}).Connect(context.Background(), clientT, nil)
+	root := filepath.Join(dir, "adopted")
+	for _, id := range []string{"echo", "quiet"} {
+		if _, err = admintest.Install(root, binary, admintest.Plugin{ID: id, Loaded: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := gatetest.New(t, gatetest.Options{})
+	db := config.ResourceDef{ID: "db", Name: "db", Type: "service", Connector: "echo", Env: target.EnvProd, Owner: target.OwnerSelf,
+		Admin: target.Admin{Default: target.AdminSelf}}
+	svc, err := admin.New(admin.Options{
+		Gate: w.Gate, Paths: admin.Paths{AdoptRoot: root, ConfigDir: filepath.Join(dir, "config")},
+		Keyring: memKeyring{"echo/token": resolved}, HostVersion: "test", Stderr: &bytes.Buffer{},
+		ConnectorConfig: pluginhost.ConnectorConfig{Path: "cerberus.connectors", Entries: map[string]pluginhost.PluginSettings{
+			"echo":  {MCP: pluginhost.MCPSettings{Expose: []string{"echo", "provision"}}},
+			"quiet": {MCP: pluginhost.MCPSettings{Expose: []string{}}},
+		}},
+		Resources: func(id string) (*config.ResourceDef, bool) {
+			if id != db.ID {
+				return nil, false
+			}
+			return &db, true
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cs.Close() })
-	// Straight after Connect, without waiting: the window the client left.
+	t.Cleanup(func() { svc.Plugins().Stop(context.Background()) })
+	if err = svc.Plugins().RestorePlugins(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.Plugins().Loaded("echo") || !svc.Plugins().Loaded("quiet") {
+		t.Fatal("the plugins did not load")
+	}
+	a, err := api.New(api.Options{Resources: func() ([]config.ResourceDef, error) { return []config.ResourceDef{db}, nil },
+		Home: t.TempDir(), Gate: w.Gate, Admin: svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := cmcp.MuxBackend{Handler: a.Mux()}
+	app, syncer := pluginApp(t, backend)
 	if err = syncer.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-changed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the subscribing client was never told to list again")
+	if got := strings.Join(syncer.Served(), ","); got != "cerberus_echo_echo,cerberus_echo_provision" {
+		t.Fatalf("served %q, want echo's two exposed operations and nothing of quiet's", got)
 	}
-	res, err := cs.ListTools(context.Background(), nil)
-	if err != nil {
+	cs := connect(t, app, stdioScopes)
+	if got := listedPluginTools(t, cs); len(got) != 2 {
+		t.Fatalf("listed %v", keys(got))
+	}
+	if out, isErr := call(t, cs, "cerberus_quiet_echo", map[string]any{"message": "hi"}); !isErr {
+		t.Fatalf("an unexposed plugin's operation answered: %s", out)
+	}
+
+	out, isErr := call(t, cs, "cerberus_echo_echo", map[string]any{"message": "the token is " + resolved})
+	if isErr || !strings.Contains(out, `"token_set": true`) || !strings.Contains(out, "the token is") {
+		t.Fatalf("echo: %v %s", isErr, out)
+	}
+	if strings.Contains(out, resolved) {
+		t.Fatalf("the resolved credential reached the MCP result: %s", out)
+	}
+
+	out, isErr = call(t, cs, "cerberus_echo_provision", map[string]any{"id": "db", "issuance_id": "i-1", "acknowledged": true})
+	var refusal struct {
+		Code     string `json:"code"`
+		NextStep string `json:"next_step"`
+		Approval struct {
+			ID string `json:"id"`
+		} `json:"approval"`
+	}
+	if !isErr || json.Unmarshal([]byte(out), &refusal) != nil || refusal.Code != "approval_pending" || refusal.Approval.ID == "" ||
+		!strings.Contains(refusal.NextStep, "You cannot approve it yourself") {
+		t.Fatalf("provision on a production target as the local principal: %v %s", isErr, out)
+	}
+	for _, r := range w.Records(audit.KindOutcome) {
+		if r.Connector == "echo" && r.Operation == "provision" && r.OutcomeCode == audit.OutcomeOK {
+			t.Fatalf("the provision ran: %+v", r)
+		}
+	}
+
+	reader := connect(t, app, []string{api.ScopeRead})
+	if out, isErr = call(t, reader, "cerberus_echo_echo", map[string]any{"message": "hi"}); !isErr || strings.Contains(out, "token_set") {
+		t.Fatalf("echo with read only: %v %s", isErr, out)
+	}
+
+	if _, _, err = svc.Plugins().Unload(gateOwner(), "echo", admin.GateOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, tool := range res.Tools {
-		names = append(names, tool.Name)
+	if err = syncer.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(names, ","), "cerberus_demo_list_things") {
-		t.Fatalf("listed %v", names)
+	if served := syncer.Served(); len(served) != 0 {
+		t.Fatalf("an unloaded plugin's tools are served: %v", served)
+	}
+	if got := listedPluginTools(t, cs); len(got) != 0 {
+		t.Fatalf("an unloaded plugin's tools are listed: %v", keys(got))
 	}
 }
 
-// Even with nothing to change, the acknowledgment is followed by one
-// list_changed for that session.
-func TestAcknowledgedSubscriptionIsAnnounced(t *testing.T) {
-	srv := NewServer("cerberus", "test")
-	srv.RegisterTool(NewCerberusHealthTool(fakeSocketProgressClient{}))
-	changed := make(chan struct{}, 8)
-	serverT, clientT := mcpsdk.NewInMemoryTransports()
-	ss, err := srv.SDKServer().Connect(context.Background(), serverT, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ss.Close() })
-	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "0"}, &mcpsdk.ClientOptions{
-		ToolListChangedHandler: func(context.Context, *mcpsdk.ToolListChangedRequest) { changed <- struct{}{} },
-	}).Connect(context.Background(), clientT, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-	select {
-	case <-changed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no list_changed after the subscription was acknowledged")
-	}
-}
-
-// connector_describe renders a definition as Cerberus's own schema: a
-// declared secret with no description keeps its name and env.
-func TestConnectorDescribeKeepsDeclaredSecretNames(t *testing.T) {
-	def := demoDefinition()
-	def.Config.Secrets = []contract.SecretRequirement{{Name: "api_token", Env: "CERBERUS_DEMO_API_TOKEN"}}
-	daemon := newPluginDaemon(true)
-	daemon.defs = []contract.Definition{def}
-	out, err := NewCerberusConnectorDescribeTool(daemon).Handler(context.Background(), map[string]any{"id": "demo"})
-	text, _ := out.(string)
-	if err != nil || !strings.Contains(text, `"name": "api_token"`) || !strings.Contains(text, `"env": "CERBERUS_DEMO_API_TOKEN"`) {
-		t.Fatalf("describe: %v\n%s", err, text)
-	}
+// gateOwner is the owner's console session, which the gate classes a person.
+func gateOwner() context.Context {
+	return gate.WithPrincipal(gate.BeginRequest(context.Background(), gate.SurfaceWeb), gate.WebSessionPrincipal("s1"))
 }
