@@ -85,6 +85,7 @@ func dispatch(ctx context.Context, d *Deps, args []string) error {
 		fs.StringVar(&o.Source.Branch, "branch", "main", "branch for --latest-green")
 		fs.StringVar(&o.Source.Workflow, "workflow", "", "build workflow file (default build.yml)")
 		fs.StringVar(&o.Source.Artifact, "artifact-name", "", "artifact name pattern (default {app}-{sha12})")
+		fs.StringVar(&o.BuildApp, "build-app", "", "the app the build's build-info.json must name (default: the deploy app)")
 		fs.StringVar(&o.Source.Platform, "platform", "", "os/arch of the tarball (default: this host)")
 		fs.BoolVar(&o.DryRun, "dry-run", false, "print the steps, touch nothing")
 		fs.BoolVar(&o.AcceptMigration, "accept-migration", false, "allow a build that migrates the database")

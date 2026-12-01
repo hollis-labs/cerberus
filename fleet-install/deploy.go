@@ -11,6 +11,9 @@ import (
 )
 
 type DeployOpts struct {
+	// BuildApp is the app the build's build-info.json must name; empty means App. A deploy whose
+	// artifact is another app's build (cerberus-substrate installs cerberus's) names it here.
+	BuildApp                                    string
 	App                                         string
 	Source                                      Source
 	Target                                      string
@@ -150,8 +153,12 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 	}
 	sha12, commit := f.SHA12, ""
 	if bi := f.BuildInfo; bi != nil {
-		if bi.App != "" && bi.App != o.App {
-			return fail(ExitFail, "build-info.json is for app %q", bi.App)
+		wantApp := o.App
+		if o.BuildApp != "" {
+			wantApp = o.BuildApp
+		}
+		if bi.App != "" && bi.App != wantApp {
+			return fail(ExitFail, "build-info.json is for app %q, not %q (when the artifact is another app's build, name it with --build-app)", bi.App, wantApp)
 		}
 		if bi.Version != "" && bi.Version != version {
 			return fail(ExitFail, "build-info version %q does not match the tarball name version %q", bi.Version, version)
