@@ -143,7 +143,7 @@ func TestPolicyReportMatchesMain(t *testing.T) {
 			case strings.HasPrefix(line, "! 3 would-block decision(s) need a channel that is not ready"):
 				continue // every approval is the owner's on the console: none is not ready
 			case strings.HasPrefix(line, "Channels: "):
-				line = "Channels: out_of_band ready (the owner approves on the console); tty_confirm ready: the serving Cerberus holds pending approvals for the owner to decide on the console.\n"
+				line = "Channels: out_of_band ready (a holder of cerberus.approve approves); tty_confirm ready: the serving Cerberus holds pending approvals for a holder of cerberus.approve to decide.\n"
 			}
 			want = append(want, collapse(mainNeed.ReplaceAllString(line, oob)))
 		}
@@ -219,7 +219,7 @@ func TestPostureSetMatchesMainAndIsTheOwners(t *testing.T) {
 	}
 	s.ownerApproves(t, id)
 	out, err = s.run(t, false, "", "posture", "set", "permissive", "--approval", id)
-	if err != nil || !strings.Contains(out, "This will set the global posture to permissive. Approved by the owner as "+id+".\nApplied ") ||
+	if err != nil || !strings.Contains(out, "This will set the global posture to permissive. Approved as "+id+".\nApplied ") ||
 		!strings.Contains(out, "c3fce88ed9dd") || !strings.HasSuffix(out, ". The posture is now: permissive\n") {
 		t.Fatalf("the approved set:\n%s\n%v", out, err)
 	}

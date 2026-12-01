@@ -6,24 +6,32 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
+	"os/exec"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/hollis-labs/cerberus/internal/api"
 	"github.com/hollis-labs/cerberus/internal/approval"
 	"github.com/hollis-labs/cerberus/internal/gate"
+	"github.com/hollis-labs/cerberus/internal/redact"
 )
 
-// The approvals verbs on the CLI: the old `approvals list|show` (cmd/cerberus cmd_approvals.go on
-// main), with the old flags and output, over GET /api/approvals[/{id}] with the CLI's key.
+// The approvals verbs on the CLI: the old `approvals list|show|approve|deny|revoke|ack-break-glass`
+// (cmd/cerberus cmd_approvals.go and cmd_approvals_decide.go on main), with the old flags, over
+// GET /api/approvals[/{id}] and POST /api/approvals/{id}/decide|revoke|ack-break-glass with the
+// CLI's key.
 //
-// Under decision 0.1 an approval is decided only by the owner signed in to the console, so
-// `approve` and `deny` decide nothing here: they read the approval and answer, exit 1, where the
-// owner decides it (the server's approve_with). With --listen, old pointed its links at the old
-// console; the console is now the serving Cerberus itself.
+// Deciding is a grant, not a surface: any principal holding cerberus.approve decides an approval,
+// here, on the console or over MCP, and the server checks the scope (and, when
+// cerberus.approvals.allow_self_approval is off, that the decider did not ask for it). A key
+// without the scope is refused 403 and told so. With --browser, approve opens the console's page
+// for the approval instead of deciding it here.
 
 // upgradeNote is main's cerbapi.UpgradeNote: an approval met with the older passkey proof,
 // expired by the old build and carried over by the import.
@@ -39,17 +47,19 @@ func approvalsCommand(client func() (*apiClient, error)) *cobra.Command {
 	var browser bool
 	group := &cobra.Command{
 		Use:   "approvals",
-		Short: "List and show approval requests",
+		Short: "List, show, approve and deny approval requests",
 		Long: `Operations that policy says need approval wait here as approval requests. An
 approval moves from pending to approved or denied, and an approved one is used
 once (consumed), expires, or is revoked. Every transition is in the audit log.
 
-The serving Cerberus holds the requests; these commands read them with the
-CLI's key.
+The serving Cerberus holds the requests; these commands read and decide them
+with the CLI's key.
 
-A request is decided only by the owner, signed in to the console, on its
-approvals page (decision 0.1); never from this CLI or MCP. 'approve' and 'deny'
-print where to do it.`,
+A request is decided by any principal holding the cerberus.approve scope: a
+key that holds it, here ('approve', 'deny'), or a signed-in user that holds
+it, on the console's approvals page. Whether a principal may approve a request
+it asked for itself is the operator's setting
+(cerberus.approvals.allow_self_approval).`,
 	}
 	group.PersistentFlags().StringVarP(&output, "output", "o", outputText, "output format: text|json")
 
@@ -99,43 +109,129 @@ print where to do it.`,
 		},
 	}
 
-	decide := func(verb string) func(cmd *cobra.Command, args []string) error {
+	decide := func(approve bool) func(cmd *cobra.Command, args []string) error {
 		return func(cmd *cobra.Command, args []string) error {
-			a, err := getApproval(cmd, client, args[0])
+			cl, err := client()
 			if err != nil {
 				return err
 			}
-			if a.Status != approval.Pending {
-				return fmt.Errorf("approval %s is %s, not pending; there is nothing to %s", a.ID, a.Status, verb)
+			id := args[0]
+			if approve && browser {
+				return openConsoleApproval(cmd.OutOrStdout(), cl, id)
 			}
-			if verb == "approve" {
-				return errors.New(gate.ApproveWith(a))
+			var decided approval.Approval
+			err = cl.post(cmd.Context(), "/approvals/"+url.PathEscape(id)+"/decide", gate.ApprovalDecisionArgs{Approve: approve, Reason: reason}, &decided)
+			if err != nil {
+				return decideRefusal(err, cl, id)
 			}
-			return fmt.Errorf("%s it on the console: %s", verb, gate.ConsoleApprovalLink(a.ID))
+			if approve {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Approved %s. The requester retries the operation with the approval id.\n", decided.ID)
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Denied %s. The operation it was asked for will not run under it.\n", decided.ID)
+			return err
 		}
 	}
 	approve := &cobra.Command{
 		Use:   "approve <approval-id>",
-		Short: "Where the owner approves a pending request: on the console",
-		Long: `An approval is decided only by the owner, signed in to the console, on its
-approvals page (decision 0.1). This reads the request and prints where to approve
-it, exit 1: there is no CLI approve.`,
+		Short: "Approve a pending request (needs cerberus.approve)",
+		Long: `Approve a pending approval request with the CLI's key, which must hold the
+cerberus.approve scope; read it first with 'cerberus approvals show <id>'. The
+requester then retries the operation with the approval id.
+
+With --browser, this decides nothing: it prints the console's page for the
+request, and opens it, so it can be approved there by a signed-in user holding
+cerberus.approve.`,
 		Args: cobra.ExactArgs(1),
-		RunE: decide("approve"),
+		RunE: decide(true),
 	}
-	approve.Flags().BoolVar(&browser, "browser", false, "unused: the owner approves on the console (decision 0.1)")
-	approve.Flags().StringVar(&reason, "reason", "", "unused: the owner gives the reason on the console (decision 0.1)")
+	approve.Flags().BoolVar(&browser, "browser", false, "open the console's page for the request instead of approving it here")
+	approve.Flags().StringVar(&reason, "reason", "", "why, for the record")
 	deny := &cobra.Command{
 		Use:   "deny <approval-id>",
-		Short: "Where the owner denies a pending request: on the console",
-		Long:  "An approval is decided only by the owner, signed in to the console (decision 0.1). This reads the request and prints where to deny it, exit 1.",
+		Short: "Deny a pending request (needs cerberus.approve)",
+		Long:  "Deny a pending approval request with the CLI's key, which must hold the cerberus.approve scope.",
 		Args:  cobra.ExactArgs(1),
-		RunE:  decide("deny"),
+		RunE:  decide(false),
 	}
-	deny.Flags().StringVar(&reason, "reason", "", "unused: the owner gives the reason on the console (decision 0.1)")
+	deny.Flags().StringVar(&reason, "reason", "", "why, for the record")
 
-	group.AddCommand(list, show, approve, deny)
+	// revoke and ack-break-glass are main's too, over their routes, which need the same scope.
+	var note string
+	act := func(path string, body func() any, done string) func(cmd *cobra.Command, args []string) error {
+		return func(cmd *cobra.Command, args []string) error {
+			cl, err := client()
+			if err != nil {
+				return err
+			}
+			var got approval.Approval
+			if err = cl.post(cmd.Context(), "/approvals/"+url.PathEscape(args[0])+"/"+path, body(), &got); err != nil {
+				return decideRefusal(err, cl, args[0])
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), done+"\n", got.ID)
+			return err
+		}
+	}
+	revoke := &cobra.Command{
+		Use:   "revoke <approval-id>",
+		Short: "Withdraw an approval before it is used (needs cerberus.approve)",
+		Args:  cobra.ExactArgs(1),
+		RunE: act("revoke", func() any { return gate.ApprovalRevokeArgs{Reason: reason} },
+			"Revoked %s; it can no longer be used."),
+	}
+	revoke.Flags().StringVar(&reason, "reason", "", "why, for the record")
+	ackBreakGlass := &cobra.Command{
+		Use:   "ack-break-glass <approval-id>",
+		Short: "Acknowledge a break-glass use, closing its follow-up (needs cerberus.approve)",
+		Long: `A break-glass use stays in ` + "`cerberus status`" + ` until a principal holding
+cerberus.approve acknowledges it, here or on the console, so one is not slept
+through. This records who acknowledged it, with an optional --note.`,
+		Args: cobra.ExactArgs(1),
+		RunE: act("ack-break-glass", func() any { return map[string]string{"note": note} },
+			"Acknowledged the break glass %s; it leaves `cerberus status`."),
+	}
+	ackBreakGlass.Flags().StringVar(&note, "note", "", "a note for the record")
+
+	group.AddCommand(list, show, approve, deny, revoke, ackBreakGlass)
 	return group
+}
+
+// decideRefusal is the CLI's answer to a refused decision (or revoke, or acknowledgment): a key
+// without cerberus.approve is told that is what it lacks and where else it can be done; an unknown id is old's answer;
+// anything else (not pending, expired, a self-approval the operator's setting refuses) is the
+// server's text.
+func decideRefusal(err error, cl *apiClient, id string) error {
+	var refused *apiError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	switch {
+	case refused.Status == http.StatusForbidden && refused.Code == "scope_required":
+		return redact.GuidanceWrap(err, "the API key in %s needs the %s scope to decide approvals: create a key with --scope %s, "+
+			"or decide %s on the console, signed in as a user holding it", cl.keyFile, api.ScopeApprove, api.ScopeApprove, id)
+	case refused.Code == "not_found":
+		return redact.Guidance("no approval %q; `cerberus approvals list` shows them", id)
+	}
+	return err
+}
+
+// openURL opens u in the operator's browser. Tests swap it.
+var openURL = func(u string) error {
+	name := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		name = "open"
+	}
+	return exec.Command(name, u).Start() //nolint:gosec // the console's own address and a fixed path
+}
+
+// openConsoleApproval prints, and opens, the serving Cerberus's console page for approval id.
+func openConsoleApproval(out io.Writer, cl *apiClient, id string) error {
+	link := strings.TrimSuffix(cl.base, "/api") + gate.ConsoleApprovalLink(id)
+	_, _ = fmt.Fprintf(out, "Approve %s on the console, signed in as a user holding %s:\n  %s\n", id, api.ScopeApprove, link)
+	if err := openURL(link); err != nil {
+		_, _ = fmt.Fprintf(out, "Open it in your browser (%v)\n", err)
+	}
+	return nil
 }
 
 // getApproval reads one approval, with old's answer for an unknown id.
@@ -179,15 +275,14 @@ func writeApprovalList(w io.Writer, list gate.ApprovalList, source string) error
 	return err
 }
 
-// writeApproval is old's record, line for line; where old named a CLI decision, this names the
-// console's.
+// writeApproval is old's record, line for line; "Decide with" is the server's approve_with.
 func writeApproval(w io.Writer, a approval.Approval, source string) error {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
 	p("Approval %s: %s\n", a.ID, a.Status)
 	if bg := a.BreakGlass; bg != nil {
 		p("  BREAK GLASS:  %q (target typed: %s)\n", bg.Reason, bg.Typed)
 		if bg.AckedAt.IsZero() {
-			p("  Follow-up:    open; the owner acknowledges it on the console: %s\n", gate.ConsoleApprovalLink(a.ID))
+			p("  Follow-up:    open; a principal holding %s acknowledges it on the console: %s\n", api.ScopeApprove, gate.ConsoleApprovalLink(a.ID))
 		} else {
 			p("  Follow-up:    acknowledged at %s\n", bg.AckedAt.UTC().Format(time.RFC3339))
 		}

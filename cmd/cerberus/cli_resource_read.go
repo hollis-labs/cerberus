@@ -148,7 +148,7 @@ sync only copies it; reload only restarts the current installed binary.`,
 	ensure.Flags().Bool("install-after-build", true, "force-run `make install` after `make build` (overrides resource + global config)")
 	ensure.Flags().Bool("no-install-after-build", false, "skip `make install` after `make build` for this invocation only")
 	ensure.Flags().BoolVar(&ack, "ack", false, "acknowledge the operation; every resource mutation requires it")
-	ensure.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once the owner has approved it on the console")
+	ensure.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once a holder of cerberus.approve has approved it")
 	addOpsFlags(ensure)
 	return []*cobra.Command{show, inspect, doctor, ensure}
 }

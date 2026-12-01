@@ -208,7 +208,7 @@ func TestAuditPruneAtTheCLIMatchesMain(t *testing.T) {
 	}
 	out, err = s.runAudit(t, true, "prune before 2026-11-01\n", "audit", "prune", "--before", "2026-11-01")
 	head, _, _ := strings.Cut(want, prompt)
-	if err != nil || !strings.HasPrefix(out, head+prompt) || !strings.Contains(out, "on the console, signed in as the owner, then run this again with --approval apr_") {
+	if err != nil || !strings.HasPrefix(out, head+prompt) || !strings.Contains(out, "or on the console), then run this again with --approval apr_") {
 		t.Fatalf("the key's first prune:\n%s\n%v", out, err)
 	}
 	if got := len(mustGlob(t, dir)); got != 3 {

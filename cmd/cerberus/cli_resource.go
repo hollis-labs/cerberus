@@ -23,10 +23,10 @@ import (
 // D7 runs `resource apply <id> --ack`; tachyon and tether sysop call the same verbs.
 //
 // What the old in-process path did with the daemon down is gone: the verbs need the serving
-// Cerberus, which records every attempt. A policy approval is the owner's on the console: the
-// first run is answered 409 approval_pending, and the same command with --approval <id> runs it
-// once the owner has approved it. Old's terminal confirm (tty_confirm) and --break-glass need a
-// person at the CLI, which no API key is (decision 0.1), so they are not carried.
+// Cerberus, which records every attempt. A policy approval is decided by any principal holding
+// cerberus.approve: the first run is answered 409 approval_pending, and the same command with
+// --approval <id> runs it once approved. Old's terminal confirm (tty_confirm) and --break-glass
+// are not carried: legacy-routes.md gives L7/L8 no form for them.
 
 // resourceVerbs are the mutations, with the old fallback line each printed on success.
 var resourceVerbs = []struct{ verb, done, short, long string }{
@@ -115,7 +115,7 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 			return printOpResult(cmd.OutOrStdout(), cmd.ErrOrStderr(), res, fmt.Sprintf("%s resource %s", v.done, id))
 		}
 		c.Flags().BoolVar(&ack, "ack", false, "acknowledge the operation; every resource mutation requires it")
-		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once the owner has approved it on the console")
+		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once a holder of cerberus.approve has approved it")
 		c.Flags().StringVarP(&output, "output", "o", outputText, "output format: text|json")
 		if opsVerbs[v.verb] {
 			addOpsFlags(c)
@@ -200,7 +200,7 @@ dry run, and writes nothing.`,
 	}
 	logs.Flags().IntVarP(&lines, "lines", "n", 50, "number of log lines to return")
 	logs.Flags().StringVar(&stream, "stream", "stdout", "log stream to read: stdout or stderr")
-	logs.Flags().StringVar(&logsApproval, "approval", "", "read under this approval, once the owner has approved it on the console")
+	logs.Flags().StringVar(&logsApproval, "approval", "", "read under this approval, once a holder of cerberus.approve has approved it")
 	return append(out, plan, logs)
 }
 
@@ -259,8 +259,8 @@ func opFailure(res api.OpResult, fallback string) error {
 	return fmt.Errorf("%s failed", fallback)
 }
 
-// pendingHint adds, to a refusal that names a pending approval, what the owner does on the
-// console and the command to run after; the command still fails (exit 1), as old's did, so a
+// pendingHint adds, to a refusal that names a pending approval, who approves it and the command
+// to run after; the command still fails (exit 1), as old's did, so a
 // script never takes a pending call for done. Named with --approval and still pending, it says
 // that approval is not approved yet.
 func pendingHint(err error, named string) error { return pendingHintFlag(err, named, "--approval") }
@@ -273,7 +273,7 @@ func pendingHintFlag(err error, named, flag string) error {
 		return err
 	}
 	if named != "" {
-		return fmt.Errorf("%w\napproval %s is not approved yet: the owner approves it on the console, signed in; then run this again", err, named)
+		return fmt.Errorf("%w\napproval %s is not approved yet: %s; then run this again", err, named, whoApproves(named))
 	}
-	return fmt.Errorf("%w\nApprove %s on the console, signed in as the owner, then run this again with %s %s", err, refused.Approval.ID, flag, refused.Approval.ID)
+	return fmt.Errorf("%w\nApprove %s (%s), then run this again with %s %s", err, refused.Approval.ID, whoApproves(refused.Approval.ID), flag, refused.Approval.ID)
 }

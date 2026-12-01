@@ -14,13 +14,14 @@ import (
 // prompts and output (cmd_audit.go on main), over the audit lane's routes, so the serving
 // Cerberus writes the chain on its own sink rather than the CLI opening a second writer. Old
 // asked for a typed phrase on an interactive terminal; it still does, and the phrase is the
-// acknowledgment the route needs. The write is the owner's (decision 0.1): from this CLI the
-// first run asks for the owner's approval and prints its id; the owner approves it on the
-// console; then the same command with --approval <id> runs it, without the phrase again.
+// acknowledgment the route needs. The write needs cerberus.approve or an approval decided by a holder of it:
+// a key holding cerberus.approve writes directly; otherwise the first run asks for the approval
+// and prints its id, a holder of cerberus.approve approves it, and the same command with
+// --approval <id> runs it, without the phrase again.
 
 var (
-	errAuditPruneNotInteractive    = errors.New("audit prune runs only from an interactive terminal, where it asks for a typed confirmation; run it from a terminal, not a script or an agent, or, once the owner has approved it on the console, with --approval <id>")
-	errAuditReanchorNotInteractive = errors.New("audit reanchor runs only from an interactive terminal, where it asks for a typed confirmation; run it from a terminal, not a script or an agent, or, once the owner has approved it on the console, with --approval <id>")
+	errAuditPruneNotInteractive    = errors.New("audit prune runs only from an interactive terminal, where it asks for a typed confirmation; run it from a terminal, not a script or an agent, or, once a holder of cerberus.approve has approved it, with --approval <id>")
+	errAuditReanchorNotInteractive = errors.New("audit reanchor runs only from an interactive terminal, where it asks for a typed confirmation; run it from a terminal, not a script or an agent, or, once a holder of cerberus.approve has approved it, with --approval <id>")
 )
 
 // auditReanchorPhrase is old's.
@@ -39,10 +40,12 @@ to type a confirmation, and is itself recorded in the log before anything is
 removed — if that record cannot be written, nothing is removed. 'cerberus audit
 verify' accepts a chain whose earlier files a recorded prune removed.
 
-The serving Cerberus removes them, on the audit chain it writes. Pruning is the
-owner's: on the console, signed in; or from this CLI, where the first run asks
-for the owner's approval and prints its id, and the same command with
---approval <id> prunes once the owner has approved it on the console.`,
+The serving Cerberus removes them, on the audit chain it writes. Pruning needs
+cerberus.approve, or an approval decided by a holder of it: a key holding it
+prunes directly; otherwise the first run asks for the approval and prints its
+id, and the same command with --approval <id> prunes once a holder of
+cerberus.approve has approved it ('cerberus approvals approve <id>', or on the
+console).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if pruneApproval == "" && !isTerminal() {
@@ -88,7 +91,7 @@ for the owner's approval and prints its id, and the same command with
 				return perr
 			}
 			if err != nil {
-				return ownerOnlyHint(err, cl, "the audit log is pruned")
+				return approveGrantHint(err, cl, "pruning the audit log")
 			}
 			for _, name := range res.Removed {
 				_, _ = fmt.Fprintf(out, "removed %s\n", name)
@@ -97,7 +100,7 @@ for the owner's approval and prints its id, and the same command with
 		},
 	}
 	prune.Flags().StringVar(&before, "before", "", "remove month files wholly before this date (required)")
-	prune.Flags().StringVar(&pruneApproval, "approval", "", "prune under this approval, once the owner has approved it on the console")
+	prune.Flags().StringVar(&pruneApproval, "approval", "", "prune under this approval, once a holder of cerberus.approve has approved it")
 
 	reanchor := &cobra.Command{
 		Use:   "reanchor",
@@ -116,9 +119,10 @@ problems it acknowledges, and 'cerberus audit verify' still reports them. It
 runs only from an interactive terminal and asks you to type a confirmation.
 
 The serving Cerberus writes the record, on the audit chain it writes.
-Reanchoring is the owner's: on the console, signed in; or from this CLI, where
-the first run asks for the owner's approval and prints its id, and the same
-command with --approval <id> reanchors once the owner has approved it.`,
+Reanchoring needs cerberus.approve, or an approval decided by a holder of it: a
+key holding it reanchors directly; otherwise the first run asks for the approval
+and prints its id, and the same command with --approval <id> reanchors once a
+holder of cerberus.approve has approved it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if reanchorApproval == "" && !isTerminal() {
@@ -156,7 +160,7 @@ command with --approval <id> reanchors once the owner has approved it.`,
 				return perr
 			}
 			if err != nil {
-				return ownerOnlyHint(err, cl, "the audit chain is reanchored")
+				return approveGrantHint(err, cl, "reanchoring the audit chain")
 			}
 			if res.Seq == 0 {
 				_, err = fmt.Fprintln(out, audit.ErrNothingToReanchor.Error())
@@ -166,6 +170,6 @@ command with --approval <id> reanchors once the owner has approved it.`,
 			return err
 		},
 	}
-	reanchor.Flags().StringVar(&reanchorApproval, "approval", "", "reanchor under this approval, once the owner has approved it on the console")
+	reanchor.Flags().StringVar(&reanchorApproval, "approval", "", "reanchor under this approval, once a holder of cerberus.approve has approved it")
 	return []*cobra.Command{prune, reanchor}
 }

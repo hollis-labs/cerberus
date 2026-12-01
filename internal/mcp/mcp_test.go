@@ -139,8 +139,9 @@ func TestServedCatalogIsMain(t *testing.T) {
 		}
 		got = append(got, tool)
 	}
-	if len(got) != len(want) || len(want) != 73 {
-		t.Fatalf("served %d tools, main's catalog has %d (want 73)", len(got), len(want))
+	additions := cmcp.Additions()
+	if len(want) != 73 || len(got) != len(want)+len(additions) {
+		t.Fatalf("served %d tools; main's catalog has %d (want 73), plus %d reviewed additions", len(got), len(want), len(additions))
 	}
 	byName := map[string]*mcpsdk.Tool{}
 	for _, g := range got {
@@ -169,10 +170,53 @@ func TestServedCatalogIsMain(t *testing.T) {
 		}
 	}
 
+	// The tools beyond main's are exactly the reviewed additions, each served as reviewed.
+	inMain := map[string]bool{}
+	for _, w := range want {
+		inMain[w.Name] = true
+	}
+	var extra []string
+	for _, g := range got {
+		if !inMain[g.Name] {
+			extra = append(extra, g.Name)
+		}
+	}
+	if len(extra) != len(reviewedAdditions) {
+		t.Fatalf("served beyond main's catalog: %v, reviewed additions: %d", extra, len(reviewedAdditions))
+	}
+	for _, name := range extra {
+		reviewed, ok := reviewedAdditions[name]
+		if !ok {
+			t.Fatalf("%s is served beyond main's catalog but is not a reviewed addition", name)
+		}
+		var r cmcp.Def
+		if err := json.Unmarshal([]byte(reviewed), &r); err != nil {
+			t.Fatal(err)
+		}
+		var def *cmcp.Def
+		for i := range additions {
+			if additions[i].Name == name {
+				def = &additions[i]
+			}
+		}
+		if def == nil || !reflect.DeepEqual(normalize(t, *def), normalize(t, r)) {
+			t.Fatalf("%s: Additions() differs from the reviewed definition:\n got %s\nwant %s", name, jsonOf(def), reviewed)
+		}
+		g := byName[name]
+		a := g.Annotations
+		if a == nil {
+			a = &mcpsdk.ToolAnnotations{}
+		}
+		if g.Description != r.Description || !reflect.DeepEqual(normalize(t, g.InputSchema), normalize(t, r.InputSchema)) ||
+			a.ReadOnlyHint != r.ReadOnlyHint || deref(a.DestructiveHint) != r.DestructiveHint || a.IdempotentHint != r.IdempotentHint || deref(a.OpenWorldHint) != r.OpenWorldHint {
+			t.Fatalf("%s served as %s %+v, reviewed as %s", name, jsonOf(g), a, reviewed)
+		}
+	}
+
 	pending, off := cmcp.Pending(), cmcp.SchedulerOff()
 	served := len(want) - len(pending) - len(off)
 	t.Logf("parity: %d tools, names, descriptions, input schemas and hints identical to main's", len(want))
-	t.Logf("served: %d", served)
+	t.Logf("served: %d, plus the reviewed additions %v", served, extra)
 	t.Logf("scheduler off (answer that cerberus.scheduler.enabled is false): %d", len(off))
 	t.Logf("dropped beside the tools: the host events SSE stream (Accept: text/event-stream on /hosts/_events); no caller in inventory-clients.md, and cerberus_host_events is served")
 	// Every tool is served but the scheduler's: slice 8b served the last pending ones, and the
@@ -183,6 +227,32 @@ func TestServedCatalogIsMain(t *testing.T) {
 	if out, isErr := call(t, cs, "cerberus_schedule_list", map[string]any{}); !isErr || !strings.Contains(out, "scheduler is off") {
 		t.Fatalf("scheduler tool: %q %v", out, isErr)
 	}
+}
+
+// reviewedAdditions are the tools served beyond main's 73, each as reviewed: name, description,
+// input schema and hints. Adding a tool beyond main means adding it here, after review; main's
+// catalog is never regenerated from this build.
+var reviewedAdditions = map[string]string{
+	// Grant-based authority: any principal holding cerberus.approve decides an approval, MCP
+	// included (POST /api/approvals/{id}/decide, scope cerberus.approve).
+	"cerberus_approval_decide": `{
+		"name": "cerberus_approval_decide",
+		"description": "Approve or deny a pending approval. It needs the cerberus.approve scope on this client's key; without it, your operator decides it. Decide only when the person you work for asked you to, after reading what it runs (cerberus_approval_wait returns the approval). Once approved, retry the call that asked for it with the same arguments and approval_id. The operator may refuse self-approval (cerberus.approvals.allow_self_approval): then an approval this client asked for is decided by someone else.",
+		"input_schema": {
+			"type": "object",
+			"additionalProperties": false,
+			"properties": {
+				"approval_id": {"type": "string", "description": "Approval ID, from approval_pending."},
+				"approve": {"type": "boolean", "description": "true to approve, false to deny."},
+				"reason": {"type": "string", "description": "Why, for the operator and the record."}
+			},
+			"required": ["approval_id", "approve"]
+		},
+		"read_only_hint": false,
+		"destructive_hint": true,
+		"idempotent_hint": false,
+		"open_world_hint": false
+	}`,
 }
 
 func jsonOf(v any) string {
@@ -236,9 +306,10 @@ func gatedAPIWith(t *testing.T, o gatetest.Options) (*api.API, *gatetest.World) 
 }
 
 // The stdio local principal (read, operate, admin) reaches the gate like any agent: an admin
-// write on a production resource stops there, pending the owner's approval, and the tool
-// answers main's structured refusal; nothing ran. It cannot approve: the approve route answers
-// it 403 user_required, and no tool needs cerberus.approve.
+// write on a production resource stops there, pending an approval, and the tool answers main's
+// structured refusal, whose next step names the console and cerberus_approval_decide; nothing
+// ran. Without cerberus.approve it cannot decide it. (The route's 403 code below is the server's,
+// user_required before grant-based authority lands in internal/api.)
 func TestLocalPrincipalStopsAtTheGateAndCannotApprove(t *testing.T) {
 	a, w := gatedAPI(t)
 	app := mcpApp(t)
@@ -258,7 +329,7 @@ func TestLocalPrincipalStopsAtTheGateAndCannotApprove(t *testing.T) {
 		} `json:"approval"`
 	}
 	if !isErr || json.Unmarshal([]byte(out), &refusal) != nil || refusal.Success || refusal.Code != "approval_pending" || refusal.Approval.ID == "" ||
-		!strings.Contains(refusal.NextStep, "Cerberus console") {
+		!strings.Contains(refusal.NextStep, "Cerberus console") || !strings.Contains(refusal.NextStep, "cerberus_approval_decide") {
 		t.Fatalf("remove as the local principal: isError=%v %s", isErr, out)
 	}
 	for _, r := range w.Records(audit.KindOutcome) {

@@ -508,7 +508,7 @@ func TestPluginToolsOnTheAdminLane(t *testing.T) {
 		} `json:"approval"`
 	}
 	if !isErr || json.Unmarshal([]byte(out), &refusal) != nil || refusal.Code != "approval_pending" || refusal.Approval.ID == "" ||
-		!strings.Contains(refusal.NextStep, "You cannot approve it yourself") {
+		!strings.Contains(refusal.NextStep, "cerberus_approval_decide") || strings.Contains(refusal.NextStep, "cannot approve") {
 		t.Fatalf("provision on a production target as the local principal: %v %s", isErr, out)
 	}
 	for _, r := range w.Records(audit.KindOutcome) {

@@ -16,10 +16,10 @@ import (
 )
 
 // whoami against main's output (testdata/golden-cli/whoami.{txt,json}: main's binary, scratch
-// HOME, no daemon, stdin and stdout not a terminal; the uid is <uid>). Three lines differ on
+// HOME, no daemon, stdin and stdout not a terminal; the uid is <uid>). Four lines differ on
 // purpose: the explanation (the server classifies by the credential, not the terminal), the
-// server's view named as the serving Cerberus, and with the server up an identity line with the
-// key's scopes.
+// server's view named as the serving Cerberus, the closing note (authority is the scopes, not the
+// label), and with the server up an identity line with the key's scopes and whether it approves.
 
 func notTerminal() cliClassification {
 	c := localClassification()
@@ -45,6 +45,7 @@ func TestWhoamiWithTheServerDownMatchesMain(t *testing.T) {
 	want := strings.ReplaceAll(golden(t, "whoami.txt"), "<uid>", uid)
 	want = strings.Replace(want, "stdin or stdout is not a terminal, so this is treated as an agent (Decision 9)", cliExplanation, 1)
 	want = strings.Replace(want, "The daemon's view: unavailable", "The serving Cerberus's view: unavailable", 1)
+	want = strings.Replace(want, "This is a label for default policy, never approval.", whoamiLabelNote, 1)
 	if out != want {
 		t.Errorf("text:\n got:\n%s\nwant (main's, explanation and server line as this build says them):\n%s", out, want)
 	}
@@ -71,6 +72,7 @@ func TestWhoamiShowsTheServersViewAndScopes(t *testing.T) {
 	for _, want := range []string{
 		"The serving Cerberus sees: agent (via cli, client cerberus-cli), verified by the identity module\n",
 		"  identity: key:k1 (service cerberus-cli), scopes: cerberus.read\n",
+		"  can approve: no: deciding approvals needs cerberus.approve\n",
 		"Posture: secure\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -78,8 +80,12 @@ func TestWhoamiShowsTheServersViewAndScopes(t *testing.T) {
 		}
 	}
 	out, _, err = runCLI(t, cmds, "", "whoami", "-o", "json")
-	if err != nil || !strings.Contains(out, `"daemon": {`) || !strings.Contains(out, `"scopes": [`) || strings.Contains(out, "daemon_note") {
+	if err != nil || !strings.Contains(out, `"daemon": {`) || !strings.Contains(out, `"scopes": [`) || !strings.Contains(out, `"can_approve": false`) || strings.Contains(out, "daemon_note") {
 		t.Fatalf("json: %s %v", out, err)
+	}
+	*s.as = libauth.Principal{Verified: true, ID: "key:k2", Kind: libauth.KindService, Display: "approver", Scopes: []string{api.ScopeRead, api.ScopeApprove}}
+	if out, _, err = runCLI(t, cmds, "", "whoami", "-o", "text"); err != nil || !strings.Contains(out, "  can approve: yes (cerberus.approve)\n") {
+		t.Fatalf("a key holding cerberus.approve: %v\n%s", err, out)
 	}
 	_ = gate.ViaCLI
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/hollis-labs/cerberus/internal/api"
 	"github.com/hollis-labs/cerberus/internal/brake"
 	"github.com/hollis-labs/cerberus/internal/gate"
 	"github.com/hollis-labs/cerberus/internal/policy"
@@ -25,15 +26,15 @@ import (
 // flags and output, over the serving Cerberus's /api/brakes routes with the CLI's key.
 //
 // Who may do what is the server's: engaging needs a key holding cerberus.admin. Lifting a brake
-// and resetting a suspension are the owner's (decision 0.1, the lead's ruling): on the console,
-// or from here naming an approval the owner decided there. This CLI calls with an API key, so
-// its first lift or reset is answered 409 approval_pending naming an out-of-band approval; the
-// owner approves it on the console, signed in, and the same command with --approval <id> goes
-// through.
+// and resetting a suspension also need cerberus.approve or an approval decided by a holder of it
+// (grant-based authority): a caller whose key holds cerberus.approve does it directly; otherwise
+// the first lift or reset is answered 409 approval_pending naming an out-of-band approval, a
+// holder of cerberus.approve approves it (`cerberus approvals approve <id>`, or on the console),
+// and the same command with --approval <id> goes through.
 //
 // Asking for the approval is still the old interactive act: a terminal and the typed phrase.
-// Naming an approval with --approval needs neither, since the owner's console decision is the
-// proof, so a script can carry it out once approved.
+// Naming an approval with --approval needs neither, since the decided approval is the proof, so a
+// script can carry it out once approved.
 
 // stdIsTerminal reports whether stdin and stdout are a terminal: asking to lift or reset is
 // typed by a person, as the old CLI required.
@@ -51,14 +52,15 @@ func brakeCommands(client func() (*apiClient, error), isTerminal func() bool) []
 		Use:   "lockdown",
 		Short: "Put Cerberus in lockdown: only plain reads run (--off lifts it)",
 		Long: `Lockdown is the emergency brake: every operation but a plain read is refused,
-in every enforcement mode, until a person lifts it. It survives a restart.
+in every enforcement mode, until it is lifted. It survives a restart.
 Engaging it takes one command and no confirmation, from here (a key holding
 cerberus.admin) or the console.
 
-Lifting it (--off) is the owner's: on the console, or here. The first --off (on a
-terminal, with the typed phrase) asks for the owner's approval; the owner
-approves it on the console, signed in, and --off --approval <id> then lifts it,
-with no terminal or phrase needed.
+Lifting it (--off) needs cerberus.approve, or an approval decided by a holder
+of it: on the console, or here. The first --off (on a terminal, with the typed
+phrase) asks for that approval; a holder of cerberus.approve approves it
+('cerberus approvals approve <id>', or on the console), and --off --approval
+<id> then lifts it, with no terminal or phrase needed.
 
 Resource auto-restarts keep running under a lockdown, to keep declared services
 up.`,
@@ -77,7 +79,7 @@ up.`,
 		Long: `A freeze is a lockdown for the targets it matches: every operation but a plain
 read on them is refused and their auto-restarts pause. --scope takes id,
 connector, kind, env, owner, admin or tag, as key=value, repeatable. Engaging is
-one command; lifting (--off <id>) is a person's act, like lifting a lockdown.`,
+one command; lifting (--off <id>) is like lifting a lockdown.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			switch {
@@ -101,8 +103,8 @@ one command; lifting (--off <id>) is a person's act, like lifting a lockdown.`,
 	}
 	for _, c := range []*cobra.Command{lockdown, freeze} {
 		c.Flags().StringVar(&reason, "reason", "", "why, for the record and the banner")
-		c.Flags().BoolVar(&off, "off", false, "lift it (with the owner's approval on the console)")
-		c.Flags().StringVar(&approvalID, "approval", "", "the approval the owner decided on the console that lifts it")
+		c.Flags().BoolVar(&off, "off", false, "lift it (needs cerberus.approve or an approval decided by a holder of it)")
+		c.Flags().StringVar(&approvalID, "approval", "", "the approval, decided by a holder of cerberus.approve, that lifts it")
 	}
 	freeze.Flags().StringArrayVar(&scope, "scope", nil, "what to freeze, as key=value (repeatable)")
 
@@ -112,7 +114,7 @@ one command; lifting (--off <id>) is a person's act, like lifting a lockdown.`,
 		Long: `The circuit breaker suspends an agent session after repeated real policy
 denials (policy's circuit_breaker: {denials, window}). An API key is an agent,
 named by its key. A suspended session's every call but a plain read is refused
-as session_suspended, in every enforcement mode, until the owner resets it.
+as session_suspended, in every enforcement mode, until it is reset.
 There is no automatic reset.`,
 	}
 	breakerList := &cobra.Command{
@@ -134,17 +136,18 @@ There is no automatic reset.`,
 	var resetApproval string
 	breakerReset := &cobra.Command{
 		Use:   "reset <suspension-id>",
-		Short: "Reset a suspended session (with the owner's approval on the console)",
-		Long: `Resetting a suspended session is the owner's: on the console, or here. The
-first reset (on a terminal, with the typed phrase) asks for the owner's approval;
-the owner approves it on the console, signed in, and reset <id> --approval
-<approval-id> then resets it, with no terminal or phrase needed.`,
+		Short: "Reset a suspended session (needs cerberus.approve or an approval decided by a holder of it)",
+		Long: `Resetting a suspended session needs cerberus.approve, or an approval decided
+by a holder of it: on the console, or here. The first reset (on a terminal, with
+the typed phrase) asks for that approval; a holder of cerberus.approve approves
+it ('cerberus approvals approve <id>', or on the console), and reset <id>
+--approval <approval-id> then resets it, with no terminal or phrase needed.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
 			body := gate.BrakeResetArgs{ApprovalID: resetApproval}
 			if resetApproval == "" {
-				typed, err := confirmPhrase(cmd, isTerminal, "reset "+id, "a suspended session is reset", "reset", "reset")
+				typed, err := confirmPhrase(cmd, isTerminal, "reset "+id, "resetting a suspended session", "reset", "reset")
 				if err != nil {
 					return err
 				}
@@ -165,13 +168,13 @@ the owner approves it on the console, signed in, and reset <id> --approval
 				return perr
 			}
 			if err != nil {
-				return ownerOnlyHint(err, cl, "a suspended session is reset")
+				return approveGrantHint(err, cl, "resetting a suspended session")
 			}
 			_, _ = fmt.Fprintln(out, "Reset.")
 			return writeSuspensions(out, view.State)
 		},
 	}
-	breakerReset.Flags().StringVar(&resetApproval, "approval", "", "the approval the owner decided on the console that resets it")
+	breakerReset.Flags().StringVar(&resetApproval, "approval", "", "the approval, decided by a holder of cerberus.approve, that resets it")
 	breaker.AddCommand(breakerList, breakerReset)
 	return []*cobra.Command{lockdown, freeze, breaker}
 }
@@ -190,7 +193,7 @@ func askPhrase(cmd *cobra.Command, prompt string) (string, error) {
 // phrase. It is asked only when no --approval is named.
 func confirmPhrase(cmd *cobra.Command, isTerminal func() bool, phrase, what, verb, done string) (string, error) {
 	if !isTerminal() {
-		return "", fmt.Errorf("%s by the owner: asking for that is done from an interactive terminal, with a typed phrase, or on the console; with an approval the owner decided on the console, run it with --approval <id>", what)
+		return "", fmt.Errorf("%s needs %s or an approval decided by a holder of it: asking for that approval is done from an interactive terminal, with a typed phrase; with an approval already decided, run it with --approval <id>", what, api.ScopeApprove)
 	}
 	typed, err := askPhrase(cmd, fmt.Sprintf("Type %q to %s it: ", phrase, verb))
 	if err != nil {
@@ -203,28 +206,37 @@ func confirmPhrase(cmd *cobra.Command, isTerminal func() bool, phrase, what, ver
 }
 
 // approvalPending handles the server's 409 approval_pending naming an approval. Asked without
-// one (named empty), it prints what the owner does on the console and how to run it again, and
-// that is the command's answer. Run with --approval naming one the owner has not decided yet,
-// it is an error, so a script does not take it for done. It reports whether err was that answer.
+// one (named empty), it prints who approves it and how to run it again, and that is the
+// command's answer. Run with --approval naming one not decided yet, it is an error, so a script
+// does not take it for done. It reports whether err was that answer.
 func approvalPending(out io.Writer, err error, named string) (bool, error) {
 	var refused *apiError
 	if !errors.As(err, &refused) || refused.Code != string(gate.CodeApprovalPending) || refused.Approval == nil {
 		return false, nil
 	}
 	if named != "" {
-		return true, fmt.Errorf("%w\napproval %s is not approved yet: the owner approves it on the console, signed in; then run this again", err, named)
+		return true, fmt.Errorf("%w\napproval %s is not approved yet: %s; then run this again", err, named, whoApproves(named))
 	}
 	_, _ = fmt.Fprintln(out, refused.Message)
-	_, _ = fmt.Fprintf(out, "Approve %s on the console, signed in as the owner, then run this again with --approval %s\n", refused.Approval.ID, refused.Approval.ID)
+	_, _ = fmt.Fprintf(out, "Approve %s (%s), then run this again with --approval %s\n", refused.Approval.ID, whoApproves(refused.Approval.ID), refused.Approval.ID)
 	return true, nil
 }
 
-// ownerOnlyHint adds, to the server's 428 refusal of a lift or a reset from this CLI's key,
-// the two ways the owner does it.
-func ownerOnlyHint(err error, cl *apiClient, what string) error {
+// whoApproves is who decides approval id: any principal holding cerberus.approve, on any surface.
+func whoApproves(id string) string {
+	return fmt.Sprintf("any principal holding %s approves it: `cerberus approvals approve %s` with a key holding it, or on the console", api.ScopeApprove, id)
+}
+
+// approveGrantHint adds, to the server's 428 refusal of an operation that needs cerberus.approve
+// or an approval decided by a holder of it (a lift, a reset, a secret, policy, an audit write, a
+// plugin review), the two ways to meet it.
+func approveGrantHint(err error, cl *apiClient, what string) error {
 	var refused *apiError
 	if errors.As(err, &refused) && refused.Status == http.StatusPreconditionRequired && refused.Code == string(gate.CodeApprovalRequired) {
-		return fmt.Errorf("%w\n%s by the owner: on the console, signed in; or from this CLI (the API key in %s) with --approval <id> once the owner has approved that request on the console (run it without --approval to ask)", err, what, cl.keyFile)
+		return fmt.Errorf("%w\n%s needs %s or an approval decided by a holder of it: a caller holding %s does it directly; "+
+			"or from this CLI (the API key in %s) with --approval <id> once a holder of %s has approved that request "+
+			"(`cerberus approvals approve <id>`, or on the console; run it without --approval to ask)",
+			err, what, api.ScopeApprove, api.ScopeApprove, cl.keyFile, api.ScopeApprove)
 	}
 	return err
 }
@@ -247,7 +259,7 @@ func engageBrake(cmd *cobra.Command, client func() (*apiClient, error), args gat
 
 func liftBrake(cmd *cobra.Command, client func() (*apiClient, error), isTerminal func() bool, freezeID, phrase, approvalID string) error {
 	if approvalID == "" {
-		if _, err := confirmPhrase(cmd, isTerminal, phrase, "a brake is lifted", "lift", "lifted"); err != nil {
+		if _, err := confirmPhrase(cmd, isTerminal, phrase, "lifting a brake", "lift", "lifted"); err != nil {
 			return err
 		}
 	}
@@ -266,7 +278,7 @@ func liftBrake(cmd *cobra.Command, client func() (*apiClient, error), isTerminal
 		return perr
 	}
 	if err != nil {
-		return ownerOnlyHint(err, cl, "a brake is lifted")
+		return approveGrantHint(err, cl, "lifting a brake")
 	}
 	_, _ = fmt.Fprintln(out, "Lifted.")
 	return writeBrakes(out, view.State)

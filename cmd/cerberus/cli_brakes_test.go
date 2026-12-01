@@ -182,7 +182,7 @@ func TestAKeyLiftsAtTheCLIOnlyWithTheOwnersApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := s.onlyApproval(t)
-	if !strings.Contains(out, "Approve "+id+" on the console") || !strings.Contains(out, "--approval "+id) {
+	if !strings.Contains(out, "Approve "+id+" (any principal holding cerberus.approve") || !strings.Contains(out, "--approval "+id) {
 		t.Fatalf("pending lift output:\n%s", out)
 	}
 	if _, err = s.run(t, false, "", "lockdown", "--off", "--approval", id); err == nil || !strings.Contains(err.Error(), "409 approval_pending") || !strings.Contains(err.Error(), "not approved yet") {
@@ -195,7 +195,7 @@ func TestAKeyLiftsAtTheCLIOnlyWithTheOwnersApproval(t *testing.T) {
 
 	*s.as = libauth.Principal{Verified: true, ID: api.LocalTrustID, Kind: libauth.KindOperator, Scopes: cliKey.Scopes}
 	_, err = s.run(t, false, "", "lockdown", "--off", "--approval", id)
-	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "on the console, signed in") || !strings.Contains(err.Error(), "--approval <id>") || !strings.Contains(err.Error(), "/keys/cli.key") {
+	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "lifting a brake needs cerberus.approve or an approval decided by a holder of it") || !strings.Contains(err.Error(), "--approval <id>") || !strings.Contains(err.Error(), "/keys/cli.key") {
 		t.Fatalf("an MCP caller lifting: %v", err)
 	}
 	*s.as = cliKey
@@ -270,7 +270,7 @@ func TestBreakerListAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := s.onlyApproval(t)
-	if !strings.Contains(out, "Approve "+id+" on the console") || !strings.Contains(out, "--approval "+id) {
+	if !strings.Contains(out, "Approve "+id+" (any principal holding cerberus.approve") || !strings.Contains(out, "--approval "+id) {
 		t.Fatalf("pending reset output:\n%s", out)
 	}
 	if _, err = s.run(t, false, "", "breaker", "reset", sid, "--approval", id); err == nil || !strings.Contains(err.Error(), "not approved yet") {

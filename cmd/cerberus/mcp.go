@@ -16,9 +16,11 @@ import (
 	"github.com/hollis-labs/cerberus/internal/settings"
 )
 
-// stdioScopes are the local principal's under `cerberus mcp` (plan section 4.3): read, operate
-// and admin, never approve.
-var stdioScopes = []string{api.ScopeRead, api.ScopeOperate, api.ScopeAdmin}
+// stdioScopes are the local principal's under `cerberus mcp` (plan section 4.3). They only let a
+// tool call through to the serving Cerberus: every call goes there with the cerberus-mcp key, and
+// the key's own scopes decide. Approve is among them so cerberus_approval_decide reaches the
+// server, which refuses it (403 scope_required) unless the key holds cerberus.approve.
+var stdioScopes = []string{api.ScopeRead, api.ScopeOperate, api.ScopeAdmin, api.ScopeApprove}
 
 // mcpCmd is `cerberus mcp`: MCP over stdio for a locally launched client. It runs no service of
 // its own. Every tool call goes to the serving Cerberus's /api over loopback with its own key

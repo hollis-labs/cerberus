@@ -66,7 +66,7 @@ func TestSecretsSetAtTheCLI(t *testing.T) {
 	out, _, err := runCLI(t, s.secretsCmd(true, "ksm-value\r"), "", "secrets", "set", "keeper/ksm_config")
 	id := s.onlyApproval(t)
 	if err != nil || !strings.Contains(out, "Paste the value for keeper/ksm_config (it is not shown), then press Enter: \r\n") ||
-		!strings.Contains(out, "Approve "+id+" on the console, signed in as the owner, then run this again with --approval "+id) ||
+		!strings.Contains(out, "Approve "+id+" (any principal holding cerberus.approve approves it: `cerberus approvals approve "+id+"` with a key holding it, or on the console), then run this again with --approval "+id) ||
 		strings.Contains(out, "Stored") || strings.Contains(out, "ksm-value") {
 		t.Fatalf("first set: %v\n%s", err, out)
 	}
@@ -218,7 +218,7 @@ func TestResourceVerbApprovalPending(t *testing.T) {
 		Approval: &gate.ApprovalRef{ID: "apr_x", Channel: "out_of_band"}}
 	m.err = pending
 	_, _, err := runCLI(t, s.resourceCmds(), "", "resource", "apply", "web", "--ack")
-	if err == nil || !strings.Contains(err.Error(), "409 approval_pending") || !strings.Contains(err.Error(), "Approve apr_x on the console, signed in as the owner, then run this again with --approval apr_x") {
+	if err == nil || !strings.Contains(err.Error(), "409 approval_pending") || !strings.Contains(err.Error(), "Approve apr_x (any principal holding cerberus.approve approves it: `cerberus approvals approve apr_x` with a key holding it, or on the console), then run this again with --approval apr_x") {
 		t.Fatalf("pending: %v", err)
 	}
 	_, _, err = runCLI(t, s.resourceCmds(), "", "resource", "apply", "web", "--ack", "--approval", "apr_x")

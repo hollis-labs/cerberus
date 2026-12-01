@@ -42,23 +42,21 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus --config": {replaced, "the config is the manifest defaults plus the SUBSTRATE_CONFIG override file (conversion-notes, Paths); the root takes no value flag (TestRootHasNoValueFlags)"},
 	"cerberus --db":     {replaced, "the database path is database.sqlite.path in the override file (conversion-notes, Environment)"},
 
-	// Approvals: decision 0.1 makes deciding the owner's console session alone.
-	"cerberus approvals revoke":            {obsolete, "decision 0.1: revoking is the owner's console act (POST /api/approvals/{id}/revoke, person-only)"},
-	"cerberus approvals ack-break-glass":   {obsolete, "decision 0.1: the owner acknowledges a break-glass follow-up on the console (POST /api/approvals/{id}/ack-break-glass, person-only)"},
-	"cerberus approvals enroll":            {obsolete, "decision 0.1: passkey approvals are dropped; no enrollment"},
-	"cerberus approvals keys":              {obsolete, "decision 0.1: passkey approvals are dropped; the passkey registry is kept in place, unused"},
-	"cerberus approvals enrollment-policy": {obsolete, "decision 0.1: passkey approvals are dropped"},
-	"cerberus approvals --listen":          {obsolete, "decision 0.1: the address of the old `cerberus web` console the approval and passkey links pointed at; the console is the serving Cerberus, and approve/deny name its /approvals page"},
+	// Approvals: passkeys are dropped; deciding is the cerberus.approve scope, on any surface.
+	"cerberus approvals enroll":            {obsolete, "passkey approvals are dropped (deciding is the cerberus.approve scope); no enrollment"},
+	"cerberus approvals keys":              {obsolete, "passkey approvals are dropped; the passkey registry is kept in place, unused"},
+	"cerberus approvals enrollment-policy": {obsolete, "passkey approvals are dropped"},
+	"cerberus approvals --listen":          {obsolete, "the address of the old `cerberus web` console the approval and passkey links pointed at; the console is the serving Cerberus, and approve --browser opens its /approvals page"},
 
 	// Audit: verify is here; the rest read the chain in <data>/audit.
 	"cerberus config migrate": {ownerSlice10, "migrated the old config.yaml in place; the import of the old tree is migrate-from"},
 
 	// Connectors.
-	"cerberus connectors exec --break-glass":                   {obsolete, "break glass needs a person at the CLI (principal human via cli, gate.breakGlassOnCall); under decision 0.1 a key is an agent via api, local trust an agent via mcp_stdio and the console a person via web, so no caller can break glass; an approval now comes from the owner on the console, then --approval <id>. The admin routes serve no break-glass form"},
+	"cerberus connectors exec --break-glass":                   {obsolete, "the admin routes serve no break-glass form (gate.breakGlassOnCall); an approval decided by a principal holding cerberus.approve, then --approval <id>, takes its place"},
 	"cerberus connectors exec --reason":                        {obsolete, "the reason of --break-glass, obsolete with it"},
 	"cerberus connectors plugin exec":                          {obsolete, "one-shot run of an unreviewed plugin directory: main itself answers 410 PluginDirRetired on the socket and the console (cerbapi socket_server.go, webui server.go); no client in inventory-clients.md calls it; managed install --dev plus connectors exec replace it"},
 	"cerberus connectors plugin health":                        {obsolete, "one-shot health of a plugin directory, as plugin exec: 410 PluginDirRetired on main; managed health <id> replaces it"},
-	"cerberus connectors plugin managed install --yes":         {obsolete, "the permissive-posture shortcut that skipped the typed id: accepting a review is the owner's (lead's ruling (a), decision 0.1), with no path that skips the owner"},
+	"cerberus connectors plugin managed install --yes":         {obsolete, "the permissive-posture shortcut that skipped the typed id: accepting a review needs cerberus.approve or an approval decided by a holder of it, with no path that skips that"},
 	"cerberus connectors plugin managed load --accept-changes": {replaced, "accepting a changed bundle is `connectors plugin managed review <id>` (conversion-notes, Admin lane)"},
 
 	// The process and its units.
@@ -71,7 +69,7 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus mcp-http":  {ownerSlice9, "MCP over HTTP moves to /mcp on the same host; tokens become API keys"},
 
 	// Resource verbs not carried yet, and the break-glass flags.
-	"cerberus resource apply --break-glass":        {obsolete, "break glass needs a person at the CLI, which no caller is under decision 0.1 (see connectors exec --break-glass); legacy-routes.md carries no break-glass form for L7/L8; approvals come from the owner on the console, then --approval <id>"},
+	"cerberus resource apply --break-glass":        {obsolete, "legacy-routes.md carries no break-glass form for L7/L8 (see connectors exec --break-glass); an approval decided by a principal holding cerberus.approve, then --approval <id>, takes its place"},
 	"cerberus resource apply --reason":             {obsolete, "the reason of --break-glass"},
 	"cerberus resource deploy --break-glass":       {obsolete, "as resource apply --break-glass"},
 	"cerberus resource deploy --reason":            {obsolete, "the reason of --break-glass"},
@@ -85,7 +83,7 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus resource sync --reason":              {obsolete, "the reason of --break-glass"},
 	"cerberus resource ensure-fresh --break-glass": {obsolete, "as resource apply --break-glass; ensure-fresh passed it to the verb it chose"},
 	"cerberus resource ensure-fresh --reason":      {obsolete, "the reason of --break-glass"},
-	"cerberus pipeline run --break-glass":          {obsolete, "as resource apply --break-glass: break glass needs a person at the CLI, which no caller is under decision 0.1; the run's approval comes from the owner on the console, then --approval <id>"},
+	"cerberus pipeline run --break-glass":          {obsolete, "as resource apply --break-glass: the run's approval is decided by a principal holding cerberus.approve, then --approval <id>"},
 	"cerberus pipeline run --reason":               {obsolete, "the reason of --break-glass"},
 }
 

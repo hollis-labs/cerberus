@@ -115,22 +115,25 @@ func refusalBody(r *Refusal, msg string) toolRefusal {
 	return out
 }
 
-// nextStep is what an agent does after a refusal. Main's text, except that approvals are the
-// owner's console session alone (decision 0.1: no passkey, no setup step).
+// nextStep is what an agent does after a refusal. Main's text, except that approvals are
+// grant-based: any principal holding cerberus.approve decides one, on any surface (no passkey,
+// no setup step), so the agent is told it may decide with cerberus_approval_decide when its key
+// holds the scope, and otherwise to ask its operator.
 func nextStep(code gate.ErrorCode, ref *gate.ApprovalRef) error {
 	switch code {
 	case gate.CodeApprovalPending:
 		if ref == nil {
 			return redact.Guidance("the approval can only be held by the serving Cerberus; ask your operator to start it (`cerberus serve`), then retry this call")
 		}
-		ask := redact.Guidance("ask your operator to run `%s` in their terminal, where they see the plan and confirm it", ref.ApproveWith)
+		ask := redact.Guidance("ask your operator to approve %s (%s), where they see the plan and confirm it", ref.ID, ref.ApproveWith)
 		if ref.Channel == approval.ChannelOutOfBand {
-			ask = redact.Guidance("ask your operator to approve %s on the Cerberus console, signed in, where they see the plan and the arguments of this call", ref.ID)
+			ask = redact.Guidance("ask your operator to approve %s on the Cerberus console, signed in, where they see the plan and the arguments of this call (or with `cerberus approvals approve %s`)", ref.ID, ref.ID)
 		}
-		return redact.Guidance("%s. You cannot approve it yourself. Then call cerberus_approval_wait with id %s, and once it is approved retry this call with the same arguments and approval_id %s", ask.Error(), ref.ID, ref.ID)
+		return redact.Guidance("%s; any principal holding cerberus.approve may decide it, so if this client's key holds that scope, self-approval is allowed and the person you work for asked you to, "+
+			"you may decide it with cerberus_approval_decide instead. Then call cerberus_approval_wait with id %s, and once it is approved retry this call with the same arguments and approval_id %s", ask.Error(), ref.ID, ref.ID)
 	case gate.CodeApprovalRequired:
 		if ref != nil && ref.Channel == approval.ChannelTTYConfirm {
-			return redact.Guidance("this needs your operator's confirmation at an interactive terminal, which you cannot give; ask them to run the operation themselves")
+			return redact.Guidance("this needs confirmation on the call by a person or a principal holding cerberus.approve; ask your operator to run the operation themselves")
 		}
 		return redact.Guidance("retry this call without approval_id to ask for a new approval")
 	case gate.CodeApprovalExpired:
@@ -142,9 +145,9 @@ func nextStep(code gate.ErrorCode, ref *gate.ApprovalRef) error {
 	case gate.CodeInsufficientScope:
 		return redact.Guidance("your token's scopes do not cover this call and you cannot widen them; do not retry, and ask your operator for a token with the scope the error names")
 	case gate.CodeSessionSuspended:
-		return redact.Guidance("the circuit breaker suspended this session after repeated policy denials; stop, do not retry anything but plain reads, and tell your operator what you were trying to do. Only a person can reset it")
+		return redact.Guidance("the circuit breaker suspended this session after repeated policy denials; stop, do not retry anything but plain reads, and tell your operator what you were trying to do. Resetting it needs cerberus.approve, or an approval decided by a principal holding it; leave that to your operator")
 	case gate.CodeLockdown, gate.CodeFrozen:
-		return redact.Guidance("an emergency brake is engaged; stop, and tell your operator what you were trying to do. Only a person can lift it")
+		return redact.Guidance("an emergency brake is engaged; stop, and tell your operator what you were trying to do. Lifting it needs cerberus.approve, or an approval decided by a principal holding it; leave that to your operator")
 	default:
 		return nil
 	}

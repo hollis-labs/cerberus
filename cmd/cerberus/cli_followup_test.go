@@ -21,6 +21,7 @@ import (
 	"github.com/hollis-labs/cerberus/internal/audit"
 	"github.com/hollis-labs/cerberus/internal/config"
 	"github.com/hollis-labs/cerberus/internal/gate"
+	"github.com/hollis-labs/cerberus/internal/redact"
 	"github.com/hollis-labs/cerberus/internal/registry"
 )
 
@@ -159,11 +160,16 @@ func approvalsServer(t *testing.T) func() (*apiClient, error) {
 
 // The approvals reads print what main printed. Two lines differ on purpose: the source (main read
 // its store with the daemon down; here the serving Cerberus answers) and "Decide with" (the
-// owner decides on the console, decision 0.1: the server's approve_with).
+// server's approve_with, gate.ApproveWith).
 func TestApprovalsMatchTheOldCLI(t *testing.T) {
 	client := approvalsServer(t)
 	cmds := func() []*cobra.Command { return []*cobra.Command{approvalsCommand(client)} }
 	const pending, denied = "apr_69b3b42eda6c", "apr_fa84bbf553ad"
+	cl, _ := client()
+	var pendingApproval approval.Approval
+	if err := cl.get(t.Context(), "/approvals/"+pending, &pendingApproval); err != nil {
+		t.Fatal(err)
+	}
 	oldSource := "(from the store, read directly: the daemon is not running)"
 	newSource := "(from " + approvalsSource + ")"
 	for args, name := range map[string]string{
@@ -177,7 +183,7 @@ func TestApprovalsMatchTheOldCLI(t *testing.T) {
 			t.Fatalf("%s: %v", args, err)
 		}
 		want := strings.ReplaceAll(golden(t, name), oldSource, newSource)
-		want = strings.ReplaceAll(want, "cerberus approvals approve "+pending, gate.ApproveWith(approval.Approval{ID: pending}))
+		want = strings.ReplaceAll(want, "cerberus approvals approve "+pending, gate.ApproveWith(pendingApproval))
 		if out != want {
 			t.Errorf("%s:\n got:\n%s\nwant (%s, source and decide line as this build says them):\n%s", args, out, name, want)
 		}
@@ -185,24 +191,122 @@ func TestApprovalsMatchTheOldCLI(t *testing.T) {
 	if _, _, err := runCLI(t, cmds(), "", "approvals", "show", "apr_nope"); err == nil || err.Error() != `no approval "apr_nope"; `+"`cerberus approvals list` shows them" {
 		t.Fatalf("an unknown approval: %v", err)
 	}
+}
 
-	// No CLI decides one (decision 0.1): approve and deny name the console page and fail.
-	for _, verb := range []string{"approve", "deny"} {
-		out, _, err := runCLI(t, cmds(), "", "approvals", verb, pending, "--reason", "r")
-		wantErr := verb + " it on the console: /approvals?id=" + pending
-		if verb == "approve" {
-			wantErr = gate.ApproveWith(approval.Approval{ID: pending})
+// decideServer stands in for the serving Cerberus's decide route: it records each request and
+// answers with status and body (an approval on 200, a flat refusal otherwise).
+type decideServer struct {
+	status int
+	body   string
+	paths  []string
+	args   []gate.ApprovalDecisionArgs
+	auth   []string
+}
+
+func newDecideServer(t *testing.T, status int, body string) (*decideServer, func() (*apiClient, error)) {
+	t.Helper()
+	d := &decideServer{status: status, body: body}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.paths = append(d.paths, r.Method+" "+r.URL.Path)
+		d.auth = append(d.auth, r.Header.Get("Authorization"))
+		var args gate.ApprovalDecisionArgs
+		_ = json.NewDecoder(r.Body).Decode(&args)
+		d.args = append(d.args, args)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(d.status)
+		_, _ = io.WriteString(w, d.body)
+	}))
+	t.Cleanup(srv.Close)
+	c := &apiClient{base: srv.URL + "/api", key: "the-cli-key", keyFile: "/keys/cli.key", http: srv.Client()}
+	return d, func() (*apiClient, error) { return c, nil }
+}
+
+// approve and deny decide with the CLI's key: one POST to the decide route, with the reason, and
+// main's line on success.
+func TestApprovalsApproveAndDenyDecideWithTheKey(t *testing.T) {
+	for _, tc := range []struct {
+		verb    string
+		approve bool
+		status  string
+		want    string
+	}{
+		{"approve", true, "approved", "Approved apr_1. The requester retries the operation with the approval id.\n"},
+		{"deny", false, "denied", "Denied apr_1. The operation it was asked for will not run under it.\n"},
+	} {
+		d, client := newDecideServer(t, http.StatusOK, `{"id":"apr_1","status":"`+tc.status+`"}`)
+		out, _, err := runCLI(t, []*cobra.Command{approvalsCommand(client)}, "", "approvals", tc.verb, "apr_1", "--reason", "looked at the plan")
+		if err != nil || out != tc.want {
+			t.Fatalf("approvals %s: %q %v", tc.verb, out, err)
 		}
-		if err == nil || err.Error() != wantErr || out != "" {
-			t.Fatalf("approvals %s: %q %v", verb, out, err)
-		}
-		if _, _, err = runCLI(t, cmds(), "", "approvals", verb, denied); err == nil || !strings.Contains(err.Error(), "is denied, not pending") {
-			t.Fatalf("approvals %s on a decided approval: %v", verb, err)
+		if len(d.paths) != 1 || d.paths[0] != "POST /api/approvals/apr_1/decide" || d.auth[0] != "Bearer the-cli-key" ||
+			d.args[0] != (gate.ApprovalDecisionArgs{Approve: tc.approve, Reason: "looked at the plan"}) {
+			t.Fatalf("approvals %s sent %v %v %+v", tc.verb, d.paths, d.auth, d.args)
 		}
 	}
-	out, _, _ := runCLI(t, cmds(), "", "approvals", "show", pending)
-	if !strings.Contains(out, "pending") {
-		t.Fatalf("approve or deny changed the approval: %s", out)
+}
+
+// revoke and ack-break-glass are main's verbs over their routes, with the key.
+func TestApprovalsRevokeAndAckBreakGlass(t *testing.T) {
+	for _, tc := range []struct{ args, path, body, want string }{
+		{"approvals revoke apr_1 --reason changed", "POST /api/approvals/apr_1/revoke", `{"reason":"changed"}`, "Revoked apr_1; it can no longer be used.\n"},
+		{"approvals ack-break-glass apr_1 --note seen", "POST /api/approvals/apr_1/ack-break-glass", `{"note":"seen"}`, "Acknowledged the break glass apr_1; it leaves `cerberus status`.\n"},
+	} {
+		var path, body string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data, _ := io.ReadAll(r.Body)
+			path, body = r.Method+" "+r.URL.Path, string(data)
+			_, _ = io.WriteString(w, `{"id":"apr_1"}`)
+		}))
+		c := &apiClient{base: srv.URL + "/api", key: "k", keyFile: "/keys/cli.key", http: srv.Client()}
+		out, _, err := runCLI(t, []*cobra.Command{approvalsCommand(func() (*apiClient, error) { return c, nil })}, "", strings.Fields(tc.args)...)
+		srv.Close()
+		if err != nil || out != tc.want || path != tc.path || body != tc.body {
+			t.Fatalf("%s: %q %v, sent %s %s", tc.args, out, err, path, body)
+		}
+	}
+}
+
+// A key without cerberus.approve is told that is the scope it needs, naming its key file and the
+// console; an unknown id is old's answer; any other refusal is the server's text.
+func TestApprovalsDecideRefusals(t *testing.T) {
+	_, client := newDecideServer(t, http.StatusForbidden, `{"code":"scope_required","message":"missing scope cerberus.approve"}`)
+	for _, verb := range []string{"approve", "deny"} {
+		_, _, err := runCLI(t, []*cobra.Command{approvalsCommand(client)}, "", "approvals", verb, "apr_1")
+		if err == nil {
+			t.Fatalf("approvals %s without the scope succeeded", verb)
+		}
+		text := redact.ErrorText(err)
+		for _, want := range []string{"the API key in /keys/cli.key needs the cerberus.approve scope to decide approvals", "--scope cerberus.approve",
+			"decide apr_1 on the console", "403 scope_required"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("approvals %s without the scope: %q lacks %q", verb, text, want)
+			}
+		}
+	}
+	_, client = newDecideServer(t, http.StatusNotFound, `{"code":"not_found","message":"no approval"}`)
+	if _, _, err := runCLI(t, []*cobra.Command{approvalsCommand(client)}, "", "approvals", "approve", "apr_nope"); err == nil ||
+		err.Error() != `no approval "apr_nope"; `+"`cerberus approvals list` shows them" {
+		t.Fatalf("an unknown approval: %v", err)
+	}
+	_, client = newDecideServer(t, http.StatusConflict, `{"code":"approval_not_pending","message":"approval apr_1 is no longer pending"}`)
+	if _, _, err := runCLI(t, []*cobra.Command{approvalsCommand(client)}, "", "approvals", "deny", "apr_1"); err == nil ||
+		!strings.Contains(err.Error(), "409 approval_not_pending: approval apr_1 is no longer pending") {
+		t.Fatalf("a decided approval: %v", err)
+	}
+}
+
+// --browser decides nothing: it prints the console page for the approval and opens it.
+func TestApprovalsApproveBrowserOpensTheConsole(t *testing.T) {
+	var opened []string
+	was := openURL
+	openURL = func(u string) error { opened = append(opened, u); return nil }
+	t.Cleanup(func() { openURL = was })
+	d, client := newDecideServer(t, http.StatusOK, `{}`)
+	out, _, err := runCLI(t, []*cobra.Command{approvalsCommand(client)}, "", "approvals", "approve", "apr_1", "--browser")
+	cl, _ := client()
+	link := strings.TrimSuffix(cl.base, "/api") + "/approvals?id=apr_1"
+	if err != nil || len(d.paths) != 0 || len(opened) != 1 || opened[0] != link || !strings.Contains(out, "Approve apr_1 on the console") || !strings.Contains(out, link) {
+		t.Fatalf("approve --browser: %q %v, requests %v, opened %v", out, err, d.paths, opened)
 	}
 }
 
