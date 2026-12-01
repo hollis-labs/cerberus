@@ -33,9 +33,14 @@ func (v tokens) Verify(_ context.Context, token string) (libauth.Principal, erro
 // identity module verifies them.
 // keyCreators is who created which key, as the identity module's table says: k_own and
 // k_owntok's key by the owner, the rest offline.
+// k_kid is a key the offline approve key minted, k_ownkid one the owner's key minted: each counts
+// as the top of its chain of creators (resolveKeyCreator).
 func keyCreators(_ context.Context, keyID string) (string, error) {
-	if keyID == "k_own" {
+	switch keyID {
+	case "k_own", "k_ownkid":
 		return "user:u1", nil
+	case "k_kid":
+		return "key:k_appr", nil
 	}
 	return "", nil
 }
@@ -53,6 +58,8 @@ var grantCallers = tokens{
 	"admin-key":   {Verified: true, ID: "key:k_admin", Kind: libauth.KindService, TokenID: "k_admin", Display: "ops", Scopes: []string{ScopeRead, ScopeOperate, ScopeAdmin}},
 	"approve-key": {Verified: true, ID: "key:k_appr", Kind: libauth.KindService, TokenID: "k_appr", Display: "approver", Scopes: []string{ScopeRead, ScopeOperate, ScopeAdmin, ScopeApprove}},
 	"approve-tok": {Verified: true, ID: "key:k_appr", Kind: libauth.KindService, TokenID: "jti_1", Parent: "k_appr", Scopes: []string{ScopeRead, ScopeApprove}},
+	"approve-kid": {Verified: true, ID: "key:k_kid", Kind: libauth.KindService, TokenID: "k_kid", Display: "minted by approver", Scopes: []string{ScopeRead, ScopeOperate, ScopeApprove}},
+	"own-kid":     {Verified: true, ID: "key:k_ownkid", Kind: libauth.KindService, TokenID: "k_ownkid", Display: "minted by mine", Scopes: []string{ScopeRead, ScopeApprove}},
 	"mcp-key":     {Verified: true, ID: "key:k_mcp", Kind: libauth.KindService, TokenID: "k_mcp", Display: MCPKeyName, Scopes: []string{ScopeRead, ScopeOperate, ScopeApprove}},
 }
 
@@ -307,5 +314,25 @@ func TestAPersonAndTheirOwnKeyAreOneIdentityOverHTTP(t *testing.T) {
 	}
 	if a, _ := g.w.Broker.Get(id); a.Decision == nil || a.Decision.By.Parent != "" {
 		t.Fatalf("decision %+v", a.Decision)
+	}
+}
+
+// A key minted by a key is its creator's identity, never a new one (review of #139, B1): with
+// self-approval off, neither the approve key's own minted key nor a key minted by the owner's key
+// may approve a request of the identity at the top of its chain; another identity still may.
+func TestAKeyMintedByAKeyIsItsCreatorOverHTTP(t *testing.T) {
+	g := newGuardedAPI(t, gatetest.Options{})
+	g.w.Broker.SetAllowSelfApproval(false)
+	id := g.pending(t, requesterFor("approve-key"))
+	code, body := g.send(t, "approve-kid", "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
+	wantCode(t, "a key the approve key minted approving the approve key's request", code, body, http.StatusForbidden, "approver_refused")
+	id = g.pending(t, requesterFor("owner"))
+	code, body = g.send(t, "own-kid", "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
+	wantCode(t, "a key minted by the owner's key approving the owner's request", code, body, http.StatusForbidden, "approver_refused")
+	if code, body = g.send(t, "approve-kid", "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`); code != http.StatusOK {
+		t.Fatalf("a key of another identity approving the owner's request: %d %s", code, body)
+	}
+	if a, _ := g.w.Broker.Get(id); a.Decision == nil || a.Decision.By.Parent != "key:k_appr" {
+		t.Fatalf("the decision counts as %+v; want the approve key's identity", a.Decision)
 	}
 }

@@ -12,26 +12,80 @@ import (
 	"github.com/hollis-labs/substrate/apierr"
 )
 
-// KeyCreator answers the user who created the API key with id ("user:<id>"), or "" when no user
-// did (a key minted offline, `cerberus identity key create`).
+// KeyCreator answers who a key counts as for self-approval and distinct approvers: the user at the
+// top of its chain of creators ("user:<id>"), the offline-minted key at the root of a chain of
+// key-created keys ("key:<id>"), or "" when the key itself has no creator to follow (a key minted
+// offline, `cerberus identity key create`, which is its own identity).
 type KeyCreator func(ctx context.Context, keyID string) (string, error)
 
-// StoreKeyCreator reads a key's creator from the identity module's table (identity_credentials,
-// created_by), as StoreLiveKeys reads the live keys.
+// maxKeyChain bounds the walk from a key to the identity at the top of its creators.
+const maxKeyChain = 16
+
+// keyCreatedBy reads one key's created_by; found is false when the identity table has no such key.
+type keyCreatedBy func(ctx context.Context, keyID string) (createdBy string, found bool, err error)
+
+// resolveKeyCreator walks created_by from keyID up to the identity that made the chain. A key
+// that holds cerberus.admin can mint keys (POST /api/identity/keys records created_by
+// "key:<creator>"), so a key created by a key must count as whoever created that key, not as a new
+// identity: otherwise one holder of cerberus.admin and cerberus.approve could mint itself second
+// approvers and approve its own requests with self-approval off. The walk ends at a "user:" creator
+// (that user) or at a key with no creator to follow (that root key, "key:<id>", unless it is keyID
+// itself, which answers ""). A link the table does not have, a loop, or a chain deeper than
+// maxKeyChain is an error, so the request fails closed instead of counting the key as someone new.
+func resolveKeyCreator(ctx context.Context, keyID string, lookup keyCreatedBy) (string, error) {
+	seen := map[string]bool{keyID: true}
+	cur := keyID
+	for depth := 0; depth < maxKeyChain; depth++ {
+		by, found, err := lookup(ctx, cur)
+		if err != nil {
+			return "", fmt.Errorf("read the creator of key %s: %w", cur, err)
+		}
+		if !found {
+			if cur == keyID {
+				return "", nil
+			}
+			return "", fmt.Errorf("key %s descends from key %s, which the identity table does not have", keyID, cur)
+		}
+		by = strings.TrimSpace(by)
+		switch {
+		case strings.HasPrefix(by, "user:"):
+			return by, nil
+		case strings.HasPrefix(by, "key:"):
+			next := strings.TrimSpace(strings.TrimPrefix(by, "key:"))
+			if next == "" {
+				return "", fmt.Errorf("key %s names an empty creator key", cur)
+			}
+			if seen[next] {
+				return "", fmt.Errorf("the creators of key %s loop at key %s", keyID, next)
+			}
+			seen[next] = true
+			cur = next
+		default:
+			if cur == keyID {
+				return "", nil
+			}
+			return "key:" + cur, nil
+		}
+	}
+	return "", fmt.Errorf("the creators of key %s go deeper than %d keys", keyID, maxKeyChain)
+}
+
+// StoreKeyCreator reads a key's chain of creators from the identity module's table
+// (identity_credentials, created_by), as StoreLiveKeys reads the live keys.
 func StoreKeyCreator(st *store.Store) KeyCreator {
-	return func(ctx context.Context, keyID string) (string, error) {
-		var by string
+	lookup := func(ctx context.Context, keyID string) (string, bool, error) {
+		var by sql.NullString
 		err := st.QueryRowContext(ctx, `SELECT created_by FROM identity_credentials WHERE id = ?`, keyID).Scan(&by)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return "", nil
+			return "", false, nil
 		case err != nil:
-			return "", fmt.Errorf("read the creator of key %s: %w", keyID, err)
+			return "", false, err
 		}
-		if !strings.HasPrefix(by, "user:") {
-			return "", nil
-		}
-		return by, nil
+		return by.String, true, nil
+	}
+	return func(ctx context.Context, keyID string) (string, error) {
+		return resolveKeyCreator(ctx, keyID, lookup)
 	}
 }
 
