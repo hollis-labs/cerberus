@@ -746,3 +746,22 @@ func TestCLI(t *testing.T) {
 		t.Error("list")
 	}
 }
+
+// A deploy whose artifact is another app's build (cerberus-substrate installs cerberus's) is refused on
+// build-info.json's app unless --build-app names that app; naming another app is still refused.
+func TestDeployBuildAppNamesAnotherAppsBuild(t *testing.T) {
+	e := newEnv(t, "", "")
+	a := buildArtifact(t, buildOpts{Version: "1.0.0-g1111111", Binary: "1.0.0-g1111111\n", Spec: e.spec, BuildInfoApp: "cerberus"})
+	if err := e.deploy(a, nil); err == nil || !strings.Contains(err.Error(), "build-info.json is for app \"cerberus\"") {
+		t.Fatalf("without --build-app: %v", err)
+	}
+	if err := e.deploy(a, func(o *DeployOpts) { o.BuildApp = "other" }); err == nil || !strings.Contains(err.Error(), "not \"other\"") {
+		t.Fatalf("--build-app other: %v", err)
+	}
+	if err := e.deploy(a, func(o *DeployOpts) { o.BuildApp = "cerberus" }); err != nil {
+		t.Fatalf("--build-app cerberus: %v\n%s", err, e.out.String())
+	}
+	if got := e.linkContent(); got != "1.0.0-g1111111" {
+		t.Fatalf("link content %q", got)
+	}
+}

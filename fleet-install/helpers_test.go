@@ -95,6 +95,7 @@ type buildOpts struct {
 	Migrations            int // 0: omitted
 	Extra                 func(tw *tar.Writer)
 	NoBuildInfoInSums     bool
+	BuildInfoApp          string // build-info.json's app (default "example")
 }
 
 // buildArtifact writes example_<v>_<os>_<arch>.tar.gz (top dir with binary, deploy.yaml,
@@ -127,7 +128,11 @@ func buildArtifact(t *testing.T, o buildOpts) artifact {
 	tb := filepath.Join(dir, name)
 	os.WriteFile(tb, buf.Bytes(), 0o644)
 	sha := strings.Repeat("ab", 20)
-	bi := fmt.Sprintf(`{"schema":"fleet-build-info/v1","app":"example","commit":%q,"sha12":%q,"version":%q,"go_version":"go1.26","built_at":"2026-10-24T00:00:00Z","targets":["linux/amd64"]`, sha, sha[:12], o.Version)
+	biApp := o.BuildInfoApp
+	if biApp == "" {
+		biApp = "example"
+	}
+	bi := fmt.Sprintf(`{"schema":"fleet-build-info/v1","app":%q,"commit":%q,"sha12":%q,"version":%q,"go_version":"go1.26","built_at":"2026-10-24T00:00:00Z","targets":["linux/amd64"]`, biApp, sha, sha[:12], o.Version)
 	if o.Migrations > 0 {
 		bi += fmt.Sprintf(`,"migrations_max":%d`, o.Migrations)
 	}

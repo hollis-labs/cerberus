@@ -342,18 +342,22 @@ cerberus:
 
 ```sh
 chmod 0600 $OVERRIDE
-fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow --dry-run
-fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow
+fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --build-app cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow --dry-run
+fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --build-app cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow
 ! grep -q '<OLD_DAEMON_PATH>' ~/.config/cerberus/cerberus-substrate.cerberus.yaml
 $NEW validate ~/.config/cerberus/cerberus-substrate.cerberus.yaml
 $LEGACY register ~/.config/cerberus/cerberus-substrate.cerberus.yaml
 head -c 24 /dev/urandom | base64 | $NEW identity setup --username shadow-owner
 $NEW identity key create --name shadow-read --scope cerberus.read --out $RB/shadow-read.key
 $LEGACY resource apply cerberus-substrate --ack
-fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow --restart-done
+fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --build-app cerberus --artifact-name 'cerberus-{sha12}' --target linux-shadow --restart-done
 systemctl --user cat $SHADOW_UNIT
 systemctl --user show -p Environment --value $SHADOW_UNIT | tr ' ' '\n' | sed -n 's/^PATH=//p' | diff - <(echo "$(dirname "$NEW"):$(cat $RB/old-daemon-path)")
 ```
+
+`--build-app cerberus`: the artifact is the `cerberus` app's build (its `build-info.json` names `cerberus`), installed
+as `cerberus-substrate`; without it fleet-install refuses the build-info app (found at the first live C1, 2026-12-01; the
+lab rehearsal places `$NEW` by hand).
 
 - **Expect:** nothing listens on 4786 before; no registry owner `cerberus-substrate` before; `validate` reports one
   warning (the resource's project `cerberus` is not the file's); the dry run lists the install and the restart
@@ -812,8 +816,8 @@ Environment=PATH=%h/.local/libexec/cerberus-substrate:<OLD_DAEMON_PATH>
 
 ```sh
 printf '[Service]\nEnvironment=PATH=%s:%s\n' "$(dirname "$NEW")" "$(cat $RB/old-daemon-path)" > ~/.config/systemd/user/$DAEMON_UNIT.d/zz-cerberus-substrate-path.conf
-fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --target linux-canonical --dry-run
-fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --target linux-canonical
+fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --build-app cerberus --target linux-canonical --dry-run
+fleet-install deploy cerberus-substrate --run <run-id> --repo hollis-labs/cerberus --build-app cerberus --target linux-canonical
 systemctl --user enable $DAEMON_UNIT
 systemctl --user show -p ExecStart -p Environment $DAEMON_UNIT
 systemctl --user show -p Environment --value $DAEMON_UNIT | tr ' ' '\n' | sed -n 's/^PATH=//p' | diff - <(echo "$(dirname "$NEW"):$(cat $RB/old-daemon-path)")
