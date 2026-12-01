@@ -115,6 +115,7 @@ func resourceReadCommands(client func() (*apiClient, error), reg func() (*regist
 
 	var force, ack bool
 	var approvalID string
+	var bg breakGlassFlags
 	ensure := &cobra.Command{
 		Use:   "ensure-fresh <resource-id>",
 		Short: "Reconcile built-binary drift; --force rebuilds source",
@@ -137,7 +138,18 @@ sync only copies it; reload only restarts the current installed binary.`,
 				return err
 			}
 			body := mutationBody{Acknowledged: ack, ApprovalID: approvalID, InstallAfterBuildOverride: override}.withRefs(opsRefsFromCommand(cmd))
-			res, err := ensureFresh(cmd.Context(), cl, id, force, body)
+			if err = bg.check(); err != nil {
+				return err
+			}
+			send := func(ctx context.Context, base string, b mutationBody, out *api.OpResult) error {
+				// Break glass goes to the verb ensure-fresh chose, as main passed it on.
+				b, berr := withBreakGlass(ctx, cl, cmd.InOrStdin(), cmd.ErrOrStderr(), base, b, bg)
+				if berr != nil {
+					return berr
+				}
+				return postMutation(ctx, cl, base, b, out)
+			}
+			res, err := ensureFresh(cmd.Context(), cl, id, force, body, send)
 			if err != nil {
 				return pendingHint(err, approvalID)
 			}
@@ -149,6 +161,7 @@ sync only copies it; reload only restarts the current installed binary.`,
 	ensure.Flags().Bool("no-install-after-build", false, "skip `make install` after `make build` for this invocation only")
 	ensure.Flags().BoolVar(&ack, "ack", false, "acknowledge the operation; every resource mutation requires it")
 	ensure.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once a holder of cerberus.approve has approved it")
+	bg.register(ensure)
 	addOpsFlags(ensure)
 	return []*cobra.Command{show, inspect, doctor, ensure}
 }
@@ -172,12 +185,14 @@ type ensureFreshResult struct {
 	Success   bool          `json:"success"`
 }
 
-// ensureFresh is old's cerbapi.EnsureFresh over the routes: body goes to whichever mutation it
-// chooses, so the caller's acknowledgment covers exactly that one call.
-func ensureFresh(ctx context.Context, cl *apiClient, id string, force bool, body mutationBody) (*ensureFreshResult, error) {
+// ensureFresh is old's cerbapi.EnsureFresh over the routes: body goes, through send, to
+// whichever mutation it chooses, so the caller's acknowledgment (and break glass) covers exactly
+// that one call.
+func ensureFresh(ctx context.Context, cl *apiClient, id string, force bool, body mutationBody,
+	send func(ctx context.Context, path string, body mutationBody, out *api.OpResult) error) (*ensureFreshResult, error) {
 	run := func(verb, reason string) (*ensureFreshResult, error) {
 		var op api.OpResult
-		if err := cl.post(ctx, "/resources/"+url.PathEscape(id)+"/"+verb, body, &op); err != nil {
+		if err := send(ctx, "/resources/"+url.PathEscape(id)+"/"+verb, body, &op); err != nil {
 			return nil, err
 		}
 		r := &ensureFreshResult{ServiceID: id, Action: verb, Reason: reason, Result: &op, Success: op.Success, Message: op.Message}

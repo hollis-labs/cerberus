@@ -75,7 +75,8 @@ export SHADOW_UNIT=com.hollis-labs.cerberus.cerberus.cerberus-substrate.service
 - **S3. Brakes and break glass** (item 9; slices 6 and 7b; plan decision 0.1, revision 12). New lifts a brake, resets
   a suspension or completes a gated write for a caller that holds `cerberus.approve` (on any surface), or with
   `--approval <id>` naming an approval that a holder of `cerberus.approve` decided (console, `cerberus approvals
-  approve`, or MCP `cerberus_approval_decide`). The CLI carries no `--break-glass` (the routes serve no form for it).
+  approve`, or MCP `cerberus_approval_decide`). The CLI's `--break-glass --reason` breaks glass for a key holding
+  `cerberus.approve` (past an approve, never a deny; out of band on a protected target or with self-approval off).
   Which keys hold `cerberus.approve` is the operator's choice at D6.
 - **S4. Client keys and slice 6** (item 6). No client API key goes to a running new build before slice 6 is merged.
   **Satisfied:** slice 6 is merged on `substrate-port` (5da1ca41). D6 is the first time any key is minted for a

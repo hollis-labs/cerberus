@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +26,9 @@ import (
 // What the old in-process path did with the daemon down is gone: the verbs need the serving
 // Cerberus, which records every attempt. A policy approval is decided by any principal holding
 // cerberus.approve: the first run is answered 409 approval_pending, and the same command with
-// --approval <id> runs it once approved. Old's terminal confirm (tty_confirm) and --break-glass
-// are not carried: legacy-routes.md gives L7/L8 no form for them.
+// --approval <id> runs it once approved. A caller holding cerberus.approve can instead break
+// glass with --break-glass --reason, on the verb's …/break-glass route (cli_breakglass.go). Old's
+// terminal confirm (tty_confirm) is not carried.
 
 // resourceVerbs are the mutations, with the old fallback line each printed on success.
 var resourceVerbs = []struct{ verb, done, short, long string }{
@@ -55,6 +57,51 @@ type mutationBody struct {
 	OpsID        string `json:"ops_id,omitempty"`
 	WorkstreamID string `json:"workstream_id,omitempty"`
 	Task         string `json:"task,omitempty"`
+	// BreakGlass is --break-glass with --reason and the target typed; it is read only on the
+	// …/break-glass route, which mutationPath picks when it is set.
+	BreakGlass *gate.BreakGlassRequest `json:"break_glass,omitempty"`
+}
+
+// mutationPath is base, or its break-glass form when body breaks glass.
+func mutationPath(base string, body mutationBody) string {
+	if body.BreakGlass != nil {
+		return base + "/break-glass"
+	}
+	return base
+}
+
+// postMutation posts body to the mutation at base (its break-glass form when body breaks glass).
+func postMutation(ctx context.Context, cl *apiClient, base string, body mutationBody, out *api.OpResult) error {
+	return cl.post(ctx, mutationPath(base, body), body, out)
+}
+
+// withBreakGlass is body breaking glass on the mutation at base, when f asks for it: the plan of
+// exactly this body is fetched and shown on errOut, and the target typed on in (cli_breakglass.go).
+func withBreakGlass(ctx context.Context, cl *apiClient, in io.Reader, errOut io.Writer, base string, body mutationBody, f breakGlassFlags) (mutationBody, error) {
+	if !f.on {
+		return body, nil
+	}
+	if err := f.check(); err != nil {
+		return body, err
+	}
+	planBody := body
+	planBody.Plan, planBody.ApprovalID, planBody.BreakGlass = true, "", nil
+	var res api.OpResult
+	if err := cl.post(ctx, base, planBody, &res); err != nil {
+		return body, err
+	}
+	var shown *gate.ConnectorPlan
+	if len(res.Plan) > 0 {
+		if err := json.Unmarshal(res.Plan, &shown); err != nil {
+			return body, fmt.Errorf("the plan to break glass on could not be read: %w", err)
+		}
+	}
+	typed, err := breakGlassTyped(in, errOut, shown, f)
+	if err != nil {
+		return body, err
+	}
+	body.BreakGlass = &gate.BreakGlassRequest{Reason: f.reason, Typed: typed}
+	return body, nil
 }
 
 // withRefs is b carrying refs.
@@ -75,6 +122,7 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 		var ack bool
 		var approvalID, output string
 		var install, noInstall bool
+		var bg breakGlassFlags
 		c := &cobra.Command{
 			Use:   v.verb + " <resource-id>",
 			Short: v.short,
@@ -98,8 +146,12 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 			if err != nil {
 				return err
 			}
+			base := "/resources/" + url.PathEscape(id) + "/" + v.verb
+			if body, err = withBreakGlass(cmd.Context(), cl, cmd.InOrStdin(), cmd.ErrOrStderr(), base, body, bg); err != nil {
+				return pendingHint(err, approvalID)
+			}
 			var res api.OpResult
-			err = cl.post(cmd.Context(), "/resources/"+url.PathEscape(id)+"/"+v.verb, body, &res)
+			err = postMutation(cmd.Context(), cl, base, body, &res)
 			if err != nil {
 				return pendingHint(err, approvalID)
 			}
@@ -117,6 +169,7 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 		c.Flags().BoolVar(&ack, "ack", false, "acknowledge the operation; every resource mutation requires it")
 		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once a holder of cerberus.approve has approved it")
 		c.Flags().StringVarP(&output, "output", "o", outputText, "output format: text|json")
+		bg.register(c)
 		if opsVerbs[v.verb] {
 			addOpsFlags(c)
 		}

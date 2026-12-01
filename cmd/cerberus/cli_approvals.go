@@ -290,7 +290,8 @@ func writeApproval(w io.Writer, a approval.Approval, source string) error {
 	if bg := a.BreakGlass; bg != nil {
 		p("  BREAK GLASS:  %q (target typed: %s)\n", bg.Reason, bg.Typed)
 		if bg.AckedAt.IsZero() {
-			p("  Follow-up:    open; a principal holding %s acknowledges it on the console: %s\n", api.ScopeApprove, gate.ConsoleApprovalLink(a.ID))
+			p("  Follow-up:    open; a principal holding %s closes it with `cerberus approvals ack-break-glass %s` or on the console: %s\n",
+				api.ScopeApprove, a.ID, gate.ConsoleApprovalLink(a.ID))
 		} else {
 			p("  Follow-up:    acknowledged at %s\n", bg.AckedAt.UTC().Format(time.RFC3339))
 		}

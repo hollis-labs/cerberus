@@ -52,8 +52,6 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus config migrate": {ownerSlice10, "migrated the old config.yaml in place; the import of the old tree is migrate-from"},
 
 	// Connectors.
-	"cerberus connectors exec --break-glass":                   {obsolete, "the admin routes serve no break-glass form (gate.breakGlassOnCall); an approval decided by a principal holding cerberus.approve, then --approval <id>, takes its place"},
-	"cerberus connectors exec --reason":                        {obsolete, "the reason of --break-glass, obsolete with it"},
 	"cerberus connectors plugin exec":                          {obsolete, "one-shot run of an unreviewed plugin directory: main itself answers 410 PluginDirRetired on the socket and the console (cerbapi socket_server.go, webui server.go); no client in inventory-clients.md calls it; managed install --dev plus connectors exec replace it"},
 	"cerberus connectors plugin health":                        {obsolete, "one-shot health of a plugin directory, as plugin exec: 410 PluginDirRetired on main; managed health <id> replaces it"},
 	"cerberus connectors plugin managed install --yes":         {obsolete, "the permissive-posture shortcut that skipped the typed id: accepting a review needs cerberus.approve or an approval decided by a holder of it, with no path that skips that"},
@@ -67,24 +65,6 @@ var cliDecisions = map[string]parityDecision{
 	"cerberus init":      {ownerLegacy, "created the old ~/.cerberus tree and config.yaml; the new data directory is created by serve, the import by migrate-from"},
 	"cerberus web":       {ownerSlice11, "the console moves into the serving process (slice 11); the old console unit is retired"},
 	"cerberus mcp-http":  {ownerSlice9, "MCP over HTTP moves to /mcp on the same host; tokens become API keys"},
-
-	// Resource verbs not carried yet, and the break-glass flags.
-	"cerberus resource apply --break-glass":        {obsolete, "legacy-routes.md carries no break-glass form for L7/L8 (see connectors exec --break-glass); an approval decided by a principal holding cerberus.approve, then --approval <id>, takes its place"},
-	"cerberus resource apply --reason":             {obsolete, "the reason of --break-glass"},
-	"cerberus resource deploy --break-glass":       {obsolete, "as resource apply --break-glass"},
-	"cerberus resource deploy --reason":            {obsolete, "the reason of --break-glass"},
-	"cerberus resource reload --break-glass":       {obsolete, "as resource apply --break-glass"},
-	"cerberus resource reload --reason":            {obsolete, "the reason of --break-glass"},
-	"cerberus resource remove --break-glass":       {obsolete, "as resource apply --break-glass"},
-	"cerberus resource remove --reason":            {obsolete, "the reason of --break-glass"},
-	"cerberus resource stop --break-glass":         {obsolete, "as resource apply --break-glass"},
-	"cerberus resource stop --reason":              {obsolete, "the reason of --break-glass"},
-	"cerberus resource sync --break-glass":         {obsolete, "as resource apply --break-glass"},
-	"cerberus resource sync --reason":              {obsolete, "the reason of --break-glass"},
-	"cerberus resource ensure-fresh --break-glass": {obsolete, "as resource apply --break-glass; ensure-fresh passed it to the verb it chose"},
-	"cerberus resource ensure-fresh --reason":      {obsolete, "the reason of --break-glass"},
-	"cerberus pipeline run --break-glass":          {obsolete, "as resource apply --break-glass: the run's approval is decided by a principal holding cerberus.approve, then --approval <id>"},
-	"cerberus pipeline run --reason":               {obsolete, "the reason of --break-glass"},
 }
 
 // pendingAllowed are the old command paths that may still answer "pending" (cli_pending.go),
@@ -274,7 +254,7 @@ func TestNoServedVerbIsPending(t *testing.T) {
 func TestParityCheckSeesFlags(t *testing.T) {
 	tree := newTree(t)
 	apply := tree["cerberus resource apply"]
-	if apply == nil || apply.Flags().Lookup("ack") == nil || apply.Flags().Lookup("break-glass") != nil {
+	if apply == nil || apply.Flags().Lookup("ack") == nil || apply.Flags().Lookup("break-glass") == nil || apply.Flags().Lookup("reason") == nil {
 		t.Fatalf("resource apply: %v", apply)
 	}
 	if list := tree["cerberus resource list"]; list == nil || list.Flags().ShorthandLookup("o") == nil {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/hollis-labs/cerberus/internal/admin"
 	"github.com/hollis-labs/cerberus/internal/api"
+	"github.com/hollis-labs/cerberus/internal/gate"
 	"github.com/hollis-labs/cerberus/internal/redact"
 	contract "github.com/hollis-labs/cerberus/pkg/connector"
 )
@@ -241,6 +242,7 @@ type connectorExecFlags struct {
 	dryRun, ack    bool
 	approval       string
 	plan           bool
+	bg             breakGlassFlags
 }
 
 func (f *connectorExecFlags) registerArgs(cmd *cobra.Command) {
@@ -280,6 +282,7 @@ Where policy asks for an approval, a holder of cerberus.approve approves it
 	exec.Flags().BoolVar(&execFlags.dryRun, "dry-run", false, "preview the operation without executing it, where the operation supports a preview")
 	exec.Flags().BoolVar(&execFlags.ack, "ack", false, "acknowledge an operation the gate requires acknowledgment for")
 	exec.Flags().StringVar(&execFlags.approval, "approval", "", "run under this approved approval id, with exactly the arguments it was approved for")
+	execFlags.bg.register(exec)
 
 	plan := &cobra.Command{
 		Use:   "plan <connector-id> <operation>",
@@ -378,8 +381,32 @@ func runConnectorExec(cmd *cobra.Command, client func() (*apiClient, error), con
 	}
 	body := admin.OperationArgs{Connector: connectorID, Operation: operation, Config: cfg, DryRun: flags.dryRun,
 		Acknowledged: flags.ack, ApprovalID: flags.approval, Plan: flags.plan}
+	path := "/connectors/" + url.PathEscape(connectorID) + "/operations/" + url.PathEscape(operation)
 	var res any
-	err = cl.post(cmd.Context(), "/connectors/"+url.PathEscape(connectorID)+"/operations/"+url.PathEscape(operation), body, &res)
+	if flags.bg.on && !flags.plan {
+		// Break glass shows the plan of exactly these arguments and takes the target typed, then
+		// goes to the operation's break-glass route (cli_breakglass.go).
+		if err = flags.bg.check(); err != nil {
+			return err
+		}
+		planBody := body
+		planBody.ApprovalID = ""
+		var shown *gate.ConnectorPlan
+		if err = cl.post(cmd.Context(), path+"/plan", planBody, &shown); err != nil {
+			return err
+		}
+		typed, berr := breakGlassTyped(cmd.InOrStdin(), cmd.ErrOrStderr(), shown, flags.bg)
+		if berr != nil {
+			return berr
+		}
+		send := struct {
+			admin.OperationArgs
+			BreakGlass *gate.BreakGlassRequest `json:"break_glass"`
+		}{body, &gate.BreakGlassRequest{Reason: flags.bg.reason, Typed: typed}}
+		err = cl.post(cmd.Context(), path+"/break-glass", send, &res)
+	} else {
+		err = cl.post(cmd.Context(), path, body, &res)
+	}
 	if err != nil {
 		return pendingHint(err, flags.approval)
 	}

@@ -59,6 +59,9 @@ func (a *API) adminRoutes() []Route {
 			Route{http.MethodPost, "/api/plugins/connectors/{id}/review" + form, ScopeAdmin, a.pluginReview(admin.ReviewMigrate, form)},
 		)
 	}
+	// The old socket's break-glass form of a connector operation (main's connectors exec
+	// --break-glass); the credential, secret and plugin writes never had one.
+	rs = append(rs, Route{http.MethodPost, "/api/connectors/{id}/operations/{op}" + breakGlassForm, ScopeAdmin, a.connectorOperation(breakGlassForm)})
 	return rs
 }
 
@@ -150,8 +153,8 @@ func (a *API) liveConnectors(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, ids)
 }
 
-// connectorOperation is POST /api/connectors/{id}/operations/{op}[/plan|/confirm]: the old
-// ExternalConnectorOperationArgs body.
+// connectorOperation is POST /api/connectors/{id}/operations/{op}[/plan|/confirm|/break-glass]:
+// the old ExternalConnectorOperationArgs body (plus break_glass on the break-glass form).
 func (a *API) connectorOperation(form string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		svc, ok := a.adminLane(w)
@@ -160,7 +163,8 @@ func (a *API) connectorOperation(form string) http.HandlerFunc {
 		}
 		var body struct {
 			admin.OperationArgs
-			ConfirmedPlanHash string `json:"confirmed_plan_hash"`
+			ConfirmedPlanHash string                  `json:"confirmed_plan_hash"`
+			BreakGlass        *gate.BreakGlassRequest `json:"break_glass"`
 		}
 		if err := decodeBody(r.Body, &body); err != nil {
 			apierr.Write(w, http.StatusBadRequest, "invalid_args", err.Error(), nil)
@@ -175,6 +179,12 @@ func (a *API) connectorOperation(form string) http.HandlerFunc {
 		args.Connector, args.Operation = r.PathValue("id"), r.PathValue("op")
 		args.ApprovalID, args.ConfirmedPlanHash = opts.ApprovalID, opts.ConfirmedPlanHash
 		args.Plan = args.Plan || opts.Plan
+		if form == breakGlassForm {
+			if args.BreakGlass, err = breakGlassOf(body.BreakGlass); err != nil {
+				apierr.Write(w, http.StatusBadRequest, "invalid_args", err.Error(), nil)
+				return
+			}
+		}
 		if args.Config == nil {
 			args.Config = map[string]any{}
 		}

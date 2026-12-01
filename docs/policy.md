@@ -741,47 +741,45 @@ marks each active one with `!`, and every use carries
 
 ### Break glass
 
-> **The Substrate build's CLI does not break glass.** No route has a
-> break-glass form, so `--break-glass` and `--reason` on the resource verbs,
-> `connectors exec` and `pipeline run` are accepted and unused. In the gate,
-> break glass needs `cerberus.approve` (not a person at the CLI). When policy
-> asks for an approval, a holder of `cerberus.approve` approves it and the same
-> command runs with `--approval <id>`. A break-glass use is acknowledged by a
-> holder of `cerberus.approve` with `cerberus approvals ack-break-glass <id>`
-> or `POST /api/approvals/{id}/ack-break-glass`. The rest of this section
-> describes the old build (`docs/conversion-notes.md`, CLI verb parity).
-
-When policy asks for an approval you can't get in time, you can break glass
-on your own call:
+When policy asks for an approval you can't get in time, a caller holding
+`cerberus.approve` can break glass on its own call:
 
 ```bash
 cerberus resource stop <id> --ack --break-glass --reason "the incident needs it now"
 ```
 
-Cerberus shows the plan under a **BREAK GLASS** banner and asks you to type
-the target. The call then gets past the `approve`, whatever channel or number
+`--break-glass --reason` works on the resource verbs, `resource ensure-fresh`,
+`connectors exec` and `pipeline run`. Cerberus shows the plan under a **BREAK
+GLASS** banner and, on a terminal, asks you to type the target; with no
+terminal (an agent or a script) it uses the target the plan names. The call
+goes to its break-glass route (`…/break-glass`, with `break_glass: {reason,
+typed}` in the body) and gets past the `approve`, whatever channel or number
 of approvers it asked for. It **never gets past a `deny`**.
 
 Break glass requires all of these:
 
-- an interactive terminal;
-- a person at the CLI (not an agent, MCP or the console);
+- `cerberus.approve`, on any surface and any principal kind (a caller without
+  it is refused, naming the scope);
 - a reason;
-- the target typed;
-- a running daemon, which keeps its record.
+- the target typed as the plan names it;
+- the serving Cerberus, which keeps its record.
 
-On a prod, shared, not-ours or unlabeled target, a terminal isn't enough.
-The call asks for a passkey instead: approve it on the console, where it is
-labeled BREAK GLASS with its reason and plan, then run the command again with
-`--break-glass --approval <id>`.
+On a prod, shared, not-ours or unlabeled target, holding the scope isn't
+enough: the call asks for an out-of-band approval, labeled BREAK GLASS on the
+console with its reason and plan. A principal holding `cerberus.approve`
+approves it, then the same command runs with `--break-glass --approval <id>`.
+Breaking glass is self-approval, so with
+`cerberus.approvals.allow_self_approval: false` it is completed out of band
+like this on every target, approved by another principal.
 
 It is loud:
 
 - a `break_glass` audit record is written before the call's intent;
 - the operator gets a desktop notification;
 - the console header shows a red badge for a day;
-- `cerberus status` lists it until someone acknowledges it with
-  `cerberus approvals ack-break-glass <id>` on a terminal.
+- `cerberus status` lists it until a principal holding `cerberus.approve`
+  acknowledges it with `cerberus approvals ack-break-glass <id>` (or
+  `POST /api/approvals/{id}/ack-break-glass`, or on the console).
 
 Break glass is limited per target: by default 3 uses per rolling 24h, set in
 policy with `break_glass: {per_target: 3, window: 24h}` and changed with

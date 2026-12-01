@@ -206,10 +206,17 @@ func (a *API) table() []Route {
 		{http.MethodGet, "/api/resources/{id}/logs", ScopeRead, a.logs},
 	}
 	for _, v := range mutationVerbs {
-		rs = append(rs, Route{http.MethodPost, "/api/resources/{id}/" + v, ScopeOperate, a.mutate(v)})
+		rs = append(rs,
+			Route{http.MethodPost, "/api/resources/{id}/" + v, ScopeOperate, a.mutate(v, false)},
+			// The old socket's break-glass form of the verb (P3-5b): the same body plus
+			// break_glass {reason, typed}. The route's scope is the verb's; the gate lets only a
+			// caller holding cerberus.approve break glass, past an approve and never a deny.
+			Route{http.MethodPost, "/api/resources/{id}/" + v + breakGlassForm, ScopeOperate, a.mutate(v, true)},
+		)
 	}
 	rs = append(rs,
-		Route{http.MethodPost, "/api/resources/{id}/remove", ScopeAdmin, a.mutate("remove")},
+		Route{http.MethodPost, "/api/resources/{id}/remove", ScopeAdmin, a.mutate("remove", false)},
+		Route{http.MethodPost, "/api/resources/{id}/remove" + breakGlassForm, ScopeAdmin, a.mutate("remove", true)},
 		// `cerberus deploy record` (main ran it in-process): the record of a deploy Cerberus did
 		// not run, written by the serving Cerberus on its audit chain.
 		Route{http.MethodPost, "/api/deploys/record", ScopeOperate, a.deployRecord},
@@ -509,7 +516,7 @@ func logPath(home string, d config.ResourceDef, sp localconn.ProcessSpec, stream
 // body is JSON or empty (an empty body carries no acknowledgment), at most 1 MiB, unknown
 // fields ignored. The lane answers a refusal before the run with its status and code, and
 // every run, failed or not, with 200 and the OpResult.
-func (a *API) mutate(verb string) http.HandlerFunc {
+func (a *API) mutate(verb string, breakGlass bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if a.o.Mutator == nil {
@@ -517,7 +524,7 @@ func (a *API) mutate(verb string) http.HandlerFunc {
 				"this Cerberus is in observe mode, so it refused %s of %q: the old Cerberus still supervises the workloads and runs every change", verb, id), nil)
 			return
 		}
-		req, err := decodeMutation(r.Body, verb, id)
+		req, err := decodeMutation(r.Body, verb, id, breakGlass)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, "invalid_args", err.Error(), nil)
 			return
@@ -539,14 +546,15 @@ func (a *API) mutate(verb string) http.HandlerFunc {
 	}
 }
 
-// decodeMutation is the old socket's decodeMutationOptions for the plain route: a
-// confirmed_plan_hash in the body is ignored there, since only a confirm route sets it.
+// decodeMutation is the old socket's decodeMutationOptions: a confirmed_plan_hash in the body
+// is ignored, since only a confirm route sets it, and break_glass is read only on a break-glass
+// route (breakGlass), where it must carry a reason.
 //
 // ops_id, workstream_id and task (main #129) are body fields although an older server ignores
 // them (AGENTS.md: a field that restricts or binds a mutation must not be ignorable): they
 // neither restrict nor bind anything. They only annotate the audit records and the Ops post, so
 // an older server that drops them runs exactly the operation asked for, posted as unlinked.
-func decodeMutation(body io.Reader, verb, id string) (supervise.Request, error) {
+func decodeMutation(body io.Reader, verb, id string, breakGlass bool) (supervise.Request, error) {
 	req := supervise.Request{Verb: verb, ID: id}
 	var data []byte
 	if body != nil {
@@ -556,19 +564,30 @@ func decodeMutation(body io.Reader, verb, id string) (supervise.Request, error) 
 		}
 	}
 	if len(data) == 0 {
+		if breakGlass {
+			return req, errBreakGlassWithoutReason
+		}
 		return req, nil
 	}
 	var opts struct {
-		Acknowledged              bool   `json:"acknowledged"`
-		InstallAfterBuildOverride *bool  `json:"install_after_build_override"`
-		ApprovalID                string `json:"approval_id"`
-		Plan                      bool   `json:"plan"`
-		OpsID                     string `json:"ops_id"`
-		WorkstreamID              string `json:"workstream_id"`
-		Task                      string `json:"task"`
+		Acknowledged              bool                    `json:"acknowledged"`
+		InstallAfterBuildOverride *bool                   `json:"install_after_build_override"`
+		ApprovalID                string                  `json:"approval_id"`
+		Plan                      bool                    `json:"plan"`
+		OpsID                     string                  `json:"ops_id"`
+		WorkstreamID              string                  `json:"workstream_id"`
+		Task                      string                  `json:"task"`
+		BreakGlass                *gate.BreakGlassRequest `json:"break_glass"`
 	}
 	if err := json.Unmarshal(data, &opts); err != nil {
 		return req, fmt.Errorf("decode mutation body: %w", err)
+	}
+	if breakGlass {
+		bg, err := breakGlassOf(opts.BreakGlass)
+		if err != nil {
+			return req, err
+		}
+		req.BreakGlass = bg
 	}
 	req.Acknowledged, req.InstallAfterBuildOverride, req.ApprovalID, req.Plan =
 		opts.Acknowledged, opts.InstallAfterBuildOverride, opts.ApprovalID, opts.Plan

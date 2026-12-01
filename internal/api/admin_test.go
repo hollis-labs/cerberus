@@ -76,7 +76,7 @@ func TestAdminRoutesInObserveMode(t *testing.T) {
 
 // The routes carry the contract's scopes: every GET is cerberus.read, every write
 // cerberus.admin, and every gated write has its /plan and /confirm forms, the plugin install
-// review's (install, upgrade, review) included.
+// review's (install, upgrade, review) included; a connector operation also has /break-glass.
 func TestAdminRoutesHaveTheContractsScopes(t *testing.T) {
 	a := newTestAPI(t, "")
 	forms := map[string]int{}
@@ -91,9 +91,14 @@ func TestAdminRoutesHaveTheContractsScopes(t *testing.T) {
 		if rt.Method != http.MethodPost {
 			continue
 		}
-		base := strings.TrimSuffix(strings.TrimSuffix(rt.Pattern, "/plan"), "/confirm")
+		base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(rt.Pattern, "/plan"), "/confirm"), breakGlassForm)
 		forms[base]++
 	}
+	// A connector operation also has main's break-glass form; nothing else in the admin lane does.
+	if forms["/api/connectors/{id}/operations/{op}"] != 4 {
+		t.Errorf("a connector operation has %d forms, want the base, /plan, /confirm and /break-glass", forms["/api/connectors/{id}/operations/{op}"])
+	}
+	forms["/api/connectors/{id}/operations/{op}"]--
 	for _, base := range []string{"/api/connectors/{id}/operations/{op}", "/api/credentials/{id}", "/api/secrets/{service}/{key}", "/api/plugins/connectors/{id}/load", "/api/plugins/connectors/{id}/unload",
 		"/api/plugins/connectors/install", "/api/plugins/connectors/{id}/upgrade", "/api/plugins/connectors/{id}/review"} {
 		if forms[base] != 3 {

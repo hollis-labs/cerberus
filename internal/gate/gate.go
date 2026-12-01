@@ -205,8 +205,10 @@ func (g *Gate) Begin(ctx context.Context, spec Spec) (*Call, error) {
 	if spec.BreakGlass != nil && !spec.Automation {
 		// The break-glass record comes before the call's intent (P3-5b), so
 		// the log says someone broke glass even if nothing after it is
-		// written. It is written only where there is an approve to get past.
-		if g.enforced(req) && g.pdp.Authorize(req).Decision == policy.Approve {
+		// written. It is written only where there is an approve to get past,
+		// by a caller who may break glass (cerberus.approve): anyone else is
+		// refused with the intent and outcome alone.
+		if g.enforced(req) && CanApprove(principalFor(ctx, spec)) && g.pdp.Authorize(req).Decision == policy.Approve {
 			spec.OperationID = audit.NewID()
 			if err := g.recordBreakGlass(ctx, spec, resolved); err != nil {
 				return nil, codedError(args, CodeAuditUnavailable, err)

@@ -41,9 +41,9 @@ func (g *Gate) recordBreakGlass(ctx context.Context, spec Spec, resolved target.
 	return err
 }
 
-// typedTargetName is what a person types to name a target: the resource,
-// else its first identifying field, else its kind.
-func typedTargetName(t audit.Target) string {
+// TypedTargetName is what a caller types to name a target when it breaks
+// glass: the resource, else its first identifying field, else its kind.
+func TypedTargetName(t audit.Target) string {
 	if t.Resource != "" {
 		return t.Resource
 	}
@@ -76,7 +76,7 @@ func (g *Gate) breakGlassOnCall(ctx context.Context, call *Call, spec Spec, req 
 	if strings.TrimSpace(bg.Reason) == "" {
 		return refuse("break glass needs a reason (--reason \"…\"), which goes on its record; nothing ran")
 	}
-	name := typedTargetName(call.intent.Target)
+	name := TypedTargetName(call.intent.Target)
 	if bg.Typed != name {
 		return refuse("break glass needs the target typed exactly (%s); nothing ran", name)
 	}

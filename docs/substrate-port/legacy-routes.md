@@ -112,9 +112,11 @@ Neither client key is given `cerberus.approve`: neither client decides approvals
 
 ## 5. Not in the set
 
-- `/ping`, `/whoami`, `/hosts/{name}` and the `/hosts/_…` routes; the plan, confirm and break-glass forms of the
-  mutations; streaming (`X-Cerberus-Progress`). No current caller uses them. The console uses its own routes
-  (`console-api-contract.md`).
+- `/ping`, `/whoami`, `/hosts/{name}` and the `/hosts/_…` routes; the plan and confirm forms of the mutations;
+  streaming (`X-Cerberus-Progress`). No current caller uses them. The console uses its own routes
+  (`console-api-contract.md`). The break-glass form (`POST /api/resources/{id}/{verb}/break-glass`, with
+  `break_glass: {reason, typed}`) is served for the CLI's `--break-glass` (a caller holding `cerberus.approve`); it
+  is not a legacy route, and neither client calls it.
 
   *Note (slice 7d, CW-20261115-0089):* the CLI's own routes now serve `whoami` (`GET /api/whoami`, the caller as
   the gate and the identity module see it, not old's body), the audit lane, policy and posture, and data access
