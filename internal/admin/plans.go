@@ -12,8 +12,9 @@ import (
 // planOperation is the admin lane's plan (the old one): the operation, its resolved target and
 // labels, the keyed digest of its arguments, its dry-run preview where it has one, and for a
 // plugin which binary and config would run. It is the one plan an approval is asked for, used
-// and shown with (I6).
-func (s *Service) planOperation(ctx context.Context, args OperationArgs) (plan.Plan, error) {
+// and shown with (I6). local is the operation's local path as confined, the only one its
+// preview reads.
+func (s *Service) planOperation(ctx context.Context, args OperationArgs, local string) (plan.Plan, error) {
 	op, err := s.declaredOperation(ctx, args)
 	if err != nil {
 		return plan.Plan{}, err
@@ -32,7 +33,7 @@ func (s *Service) planOperation(ctx context.Context, args OperationArgs) (plan.P
 	resolved := args
 	switch args.Connector {
 	case "ssh":
-		if resolved, err = s.resolveSSHTarget(ctx, args); err != nil {
+		if resolved, _, err = s.resolveSSHTarget(ctx, args); err != nil {
 			return plan.Plan{}, err
 		}
 	case "docker":
@@ -46,7 +47,7 @@ func (s *Service) planOperation(ctx context.Context, args OperationArgs) (plan.P
 		p.Digests = map[string]string{"target": digest(resolved.Config)}
 	}
 	if op.Preview != contract.PreviewNone {
-		preview, ok, perr := s.dryRunPreview(resolved)
+		preview, ok, perr := s.dryRunPreview(resolved, local)
 		if perr != nil {
 			return plan.Plan{}, perr
 		}

@@ -93,7 +93,10 @@ type FileRecorder struct{ Root string }
 // Reserve creates the issuance's directory, exclusively, and its preparing
 // receipt.
 func (f FileRecorder) Reserve(_ context.Context, r Receipt) error {
-	dir := filepath.Join(f.Root, r.ID)
+	dir, err := f.dir(r.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return errors.New("credential issuance ID is already reserved or unavailable; inspect its durable record before retrying")
 	}
@@ -105,15 +108,38 @@ func (f FileRecorder) Reserve(_ context.Context, r Receipt) error {
 
 // Record creates the receipt for r.State in the issuance's directory.
 func (f FileRecorder) Record(_ context.Context, r Receipt) error {
-	return writeReceipt(filepath.Join(f.Root, r.ID), r)
+	dir, err := f.dir(r.ID)
+	if err != nil {
+		return err
+	}
+	return writeReceipt(dir, r)
+}
+
+// dir is the issuance's receipt directory. The id is checked here as well as in Prepare: a
+// FileRecorder is exported, and an id is what names a directory under Root.
+func (f FileRecorder) dir(id string) (string, error) {
+	if !idPattern.MatchString(id) {
+		return "", errors.New("credential issuance ID is not a valid issuance ID")
+	}
+	return filepath.Join(f.Root, id), nil
+}
+
+// receiptStates are the receipt files an issuance writes, by state.
+var receiptStates = map[string]string{
+	"preparing": "preparing.json", "prepared": "prepared.json", "dispatching": "dispatching.json",
+	"completed": "completed.json", "uncertain": "uncertain.json",
 }
 
 func writeReceipt(dir string, r Receipt) error {
+	name, ok := receiptStates[r.State]
+	if !ok {
+		return errors.New("credential issuance record has an unknown state")
+	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return errors.New("credential issuance record encoding failed")
 	}
-	f, err := os.OpenFile(filepath.Join(dir, r.State+".json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // dir is a reserved host path; state is an internal lifecycle constant
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // dir is a reserved host path under a checked id; name is one of receiptStates
 	if err != nil {
 		return errors.New("credential issuance record could not be created")
 	}
@@ -156,7 +182,13 @@ func (d *Dispatch) GoString() string             { return d.String() }
 func (d *Dispatch) MarshalJSON() ([]byte, error) { return json.Marshal(d.Receipt()) }
 
 func (b *Broker) Prepare(ctx context.Context, bind Binding, names []string) (*Dispatch, error) {
-	if b == nil || !filepath.IsAbs(b.root) || !idPattern.MatchString(bind.ID) || !connectorPattern.MatchString(bind.Connector) || !namePattern.MatchString(bind.Operation) || bind.Digest == "" || len(names) == 0 || len(names) > 8 {
+	// The id names directories under root: it is checked on its own, and only the checked
+	// value is joined into a path below.
+	id := bind.ID
+	if !idPattern.MatchString(id) {
+		return nil, errors.New("credential issuance has invalid binding or declarations")
+	}
+	if b == nil || !filepath.IsAbs(b.root) || !connectorPattern.MatchString(bind.Connector) || !namePattern.MatchString(bind.Operation) || bind.Digest == "" || len(names) == 0 || len(names) > 8 {
 		return nil, errors.New("credential issuance has invalid binding or declarations")
 	}
 	seen := map[string]bool{}
@@ -169,7 +201,7 @@ func (b *Broker) Prepare(ctx context.Context, bind Binding, names []string) (*Di
 	if err := privateDir(b.root); err != nil {
 		return nil, errors.New("credential issuance directory is unavailable or not private")
 	}
-	d := &Dispatch{dir: filepath.Join(b.root, bind.ID), rec: b.rec, receipt: Receipt{Binding: bind, State: "preparing", References: map[string]string{}, At: time.Now().UTC()}, values: map[string]string{}}
+	d := &Dispatch{dir: filepath.Join(b.root, id), rec: b.rec, receipt: Receipt{Binding: bind, State: "preparing", References: map[string]string{}, At: time.Now().UTC()}, values: map[string]string{}}
 	// The reservation is the preparing receipt: written, durably and
 	// exclusively, before any credential is generated.
 	if err := b.rec.Reserve(ctx, d.Receipt()); err != nil {
@@ -184,13 +216,13 @@ func (b *Broker) Prepare(ctx context.Context, bind Binding, names []string) (*Di
 			return nil, errors.New("credential generation failed before dispatch")
 		}
 		value := base64.RawURLEncoding.EncodeToString(raw)
-		logical := "file://issued/" + bind.ID + "/" + name
+		logical := "file://issued/" + id + "/" + name
 		if err := b.store.Set(ctx, logical, strings.NewReader(value)); err != nil {
 			return nil, errors.New("credential persistence failed before dispatch")
 		}
 		// The shared store writes/syncs the file and best-effort syncs its parent.
 		// Issuance requires the whole newly created directory chain to be durable.
-		for path := filepath.Join(b.root, "secrets", "issued", bind.ID); ; path = filepath.Dir(path) {
+		for path := filepath.Join(b.root, "secrets", "issued", id); ; path = filepath.Dir(path) {
 			if err := syncDir(path); err != nil {
 				return nil, errors.New("credential persistence could not be synced before dispatch")
 			}
@@ -203,7 +235,7 @@ func (b *Broker) Prepare(ctx context.Context, bind Binding, names []string) (*Di
 			return nil, errors.New("credential persistence verification failed before dispatch")
 		}
 		d.values[name] = value
-		d.receipt.References[name] = "file://" + filepath.Join(b.root, "secrets", "issued", bind.ID, name)
+		d.receipt.References[name] = "file://" + filepath.Join(b.root, "secrets", "issued", id, name)
 	}
 	if err := d.record("prepared"); err != nil {
 		return nil, err

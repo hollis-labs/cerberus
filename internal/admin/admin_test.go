@@ -66,6 +66,14 @@ type fakeSSH struct {
 	hosts []string
 	cmds  []string
 	keys  []string
+	// locals are the local paths the transfers were handed.
+	locals []string
+}
+
+func (f *fakeSSH) local(p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.locals = append(f.locals, p)
 }
 
 func (f *fakeSSH) factory() sshconn.Backend { return &fakeConn{f: f} }
@@ -86,16 +94,20 @@ func (c *fakeConn) Exec(_ context.Context, command string) (*sshconn.ExecResult,
 	return &sshconn.ExecResult{Stdout: "ran: " + command}, nil
 }
 func (c *fakeConn) Ping(context.Context) error { return nil }
-func (c *fakeConn) Put(context.Context, string, string) (int64, error) {
+func (c *fakeConn) Put(_ context.Context, localPath, _ string) (int64, error) {
+	c.f.local(localPath)
 	return 0, nil
 }
 func (c *fakeConn) Get(_ context.Context, _, localPath string) (int64, error) {
+	c.f.local(localPath)
 	return 2, os.WriteFile(localPath, []byte("ok"), 0o600)
 }
-func (c *fakeConn) PutDir(context.Context, string, string) (*sshconn.DirTransferResult, error) {
+func (c *fakeConn) PutDir(_ context.Context, localDir, _ string) (*sshconn.DirTransferResult, error) {
+	c.f.local(localDir)
 	return &sshconn.DirTransferResult{}, nil
 }
-func (c *fakeConn) GetDir(context.Context, string, string) (*sshconn.DirTransferResult, error) {
+func (c *fakeConn) GetDir(_ context.Context, _, localDir string) (*sshconn.DirTransferResult, error) {
+	c.f.local(localDir)
 	return &sshconn.DirTransferResult{}, nil
 }
 func (c *fakeConn) Close() error { return nil }

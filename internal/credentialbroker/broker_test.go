@@ -226,3 +226,45 @@ func TestARecorderKeepsTheReceiptsInsteadOfFiles(t *testing.T) {
 		t.Fatalf("the issued secret is not a file under the root: %v", err)
 	}
 }
+
+// An issuance id names a directory: anything but the id form is refused by
+// Prepare and by the file recorder itself, and nothing is written outside
+// the root.
+func TestAnIssuanceIDCannotNameAPathOutsideTheRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "broker")
+	ids := []string{"../escape", "..", "/tmp/abs", "a/b", strings.Repeat("a", 31) + "/", strings.Repeat("A", 32), ""}
+	for _, id := range ids {
+		bind := binding()
+		bind.ID = id
+		if _, err := New(root).Prepare(context.Background(), bind, []string{"runtime"}); err == nil {
+			t.Fatalf("Prepare accepted the id %q", id)
+		}
+		rec := FileRecorder{Root: root}
+		r := Receipt{Binding: bind, State: "preparing", References: map[string]string{}}
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Reserve(context.Background(), r); err == nil {
+			t.Fatalf("Reserve accepted the id %q", id)
+		}
+		if err := rec.Record(context.Background(), r); err == nil {
+			t.Fatalf("Record accepted the id %q", id)
+		}
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "broker" {
+		t.Fatalf("something was written beside the root: %v", entries)
+	}
+	if inside, _ := os.ReadDir(root); len(inside) != 0 {
+		t.Fatalf("a refused id wrote under the root: %v", inside)
+	}
+	// A receipt state is one of the lifecycle's.
+	good := binding()
+	if err := (FileRecorder{Root: root}).Reserve(context.Background(), Receipt{Binding: good, State: "../x"}); err == nil {
+		t.Fatal("a receipt with an unknown state was written")
+	}
+}

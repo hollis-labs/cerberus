@@ -77,7 +77,8 @@ func TestAdminWritesAreGated(t *testing.T) {
 			}
 			return approvertest.AdminAnswer{Ran: out.Success}
 		case approvertest.PluginInstall, approvertest.PluginUpgrade:
-			src := filepath.Join(t.TempDir(), "src")
+			// Under the transfer root: a key's plugin_dir is held to it, as its local paths are.
+			src := filepath.Join(l.root, "transfers", "src")
 			id := c.Write.Target
 			if err := admintest.WriteSource(src, echoBinary, id); err != nil {
 				t.Fatal(err)

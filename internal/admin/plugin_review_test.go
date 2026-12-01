@@ -167,7 +167,10 @@ func TestAWrongTypedIDInstallsNothing(t *testing.T) {
 // (approval_pending, bound to the review's plan), and installs nothing.
 func TestAKeysInstallAsksForTheOwnersApproval(t *testing.T) {
 	l := newLane(t, "", nil)
-	src := pluginSource(t, "fresh")
+	src := filepath.Join(l.root, "transfers", "src-fresh")
+	if err := admintest.WriteSource(src, echoBinary, "fresh"); err != nil {
+		t.Fatal(err)
+	}
 	key := gate.WithPrincipal(gate.BeginRequest(context.Background(), gate.SurfaceSocket),
 		gate.Principal{Kind: gate.PrincipalAgent, Via: "api", UID: -1, Client: "key:k1", Session: "key:k1"})
 	_, _, err := l.svc.Plugins().Install(key, admin.ReviewRequest{PluginDir: src, Typed: "fresh"}, admin.GateOpts{})

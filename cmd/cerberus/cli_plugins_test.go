@@ -80,6 +80,11 @@ func (s *brakeServer) runPlugins(t *testing.T, terminal bool, stdin string, args
 func TestPluginInstallAtTheCLINeedsTheOwnersApproval(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "adopted")
 	s := newReviewServer(t, root)
+	// The CLI's own key, by its reserved name: an install from it names any directory, as the
+	// old terminal install did (another key's plugin_dir is held to the transfer root).
+	cliOwnKey := cliKey
+	cliOwnKey.Display = api.CLIKeyName
+	*s.as = cliOwnKey
 	src := filepath.Join(t.TempDir(), "fresh")
 	if err := admintest.WriteSource(src, echoPlugin, "fresh"); err != nil {
 		t.Fatal(err)

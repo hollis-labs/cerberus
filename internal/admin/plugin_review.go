@@ -120,7 +120,7 @@ func (r *pendingReview) text() string {
 // Install reviews the plugin in req.PluginDir and, accepted, installs it. A plugin already
 // installed under the same id is an upgrade, shown as a diff against its accepted review.
 func (p *Plugins) Install(ctx context.Context, req ReviewRequest, opts GateOpts) (ReviewResult, *gate.ConnectorPlan, error) {
-	pending, err := p.prepareInstall(req.PluginDir, req.Dev)
+	pending, err := p.prepareInstall(ctx, req.PluginDir, req.Dev)
 	if err != nil {
 		return ReviewResult{}, nil, err
 	}
@@ -129,7 +129,7 @@ func (p *Plugins) Install(ctx context.Context, req ReviewRequest, opts GateOpts)
 
 // Upgrade is an install of an installed plugin, id, from req.PluginDir, which must declare it.
 func (p *Plugins) Upgrade(ctx context.Context, id string, req ReviewRequest, opts GateOpts) (ReviewResult, *gate.ConnectorPlan, error) {
-	pending, err := p.prepareInstall(req.PluginDir, req.Dev)
+	pending, err := p.prepareInstall(ctx, req.PluginDir, req.Dev)
 	if err != nil {
 		return ReviewResult{}, nil, err
 	}
@@ -155,12 +155,16 @@ func (p *Plugins) Review(ctx context.Context, id string, req ReviewRequest, opts
 }
 
 // prepareInstall stages source and reviews it.
-func (p *Plugins) prepareInstall(source string, dev bool) (*pendingReview, error) {
+func (p *Plugins) prepareInstall(ctx context.Context, source string, dev bool) (*pendingReview, error) {
 	if strings.TrimSpace(source) == "" {
 		return nil, InputError{errors.New("plugin_dir names the plugin directory to install")}
 	}
 	if !filepath.IsAbs(source) {
 		return nil, InputError{fmt.Errorf("plugin_dir must be an absolute path, not %q", source)}
+	}
+	source, err := p.pluginSource(ctx, source)
+	if err != nil {
+		return nil, err
 	}
 	staged, err := p.stage(source, dev)
 	if err != nil {
@@ -190,6 +194,26 @@ func (p *Plugins) prepareInstall(source string, dev bool) (*pendingReview, error
 		return nil, err
 	}
 	return pending, nil
+}
+
+// pluginSource is the directory an install reads for this caller. Staging a bundle reads,
+// digests and copies the directory before anyone accepts anything, so only the owner on the
+// console and the CLI (the old build's terminal-only install) name any directory. Every
+// other caller (an API key, an MCP client) is held to the transfer root, as a connector
+// operation's local path is: it cannot make Cerberus read a directory outside it.
+func (p *Plugins) pluginSource(ctx context.Context, source string) (string, error) {
+	who, _ := gate.PrincipalFrom(ctx)
+	if gate.ConsolePerson(ctx) || (who.Kind == gate.PrincipalAgent && who.Via == gate.ViaCLI) {
+		return source, nil
+	}
+	root := p.s.o.Paths.Transfers()
+	resolved, err := ConfineToRoot(root, source)
+	if err != nil {
+		return "", InputError{redact.GuidanceWrap(err,
+			"plugin_dir from %s is read only under the transfer root %s; put the plugin bundle there, or install it from the console or the CLI",
+			callerWords(audit.Principal{Kind: string(who.Kind), Via: who.Via}), root)}
+	}
+	return resolved, nil
 }
 
 // prepareReview reviews an installed plugin's directory again.

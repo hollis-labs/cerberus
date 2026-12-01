@@ -160,7 +160,11 @@ func TestTheOwnerInstallsAPluginOnTheConsoleWithTheTypedID(t *testing.T) {
 // spent.
 func TestAKeyInstallsAPluginOnlyWithTheOwnersApproval(t *testing.T) {
 	g, root := reviewAPI(t, "")
-	src := echoSource(t, "fresh")
+	// Under the transfer root: a key's or an MCP client's plugin_dir is held to it.
+	src := filepath.Join(root, "transfers", "src")
+	if err := admintest.WriteSource(src, echoBinary, "fresh"); err != nil {
+		t.Fatal(err)
+	}
 	body := `{"plugin_dir":"` + src + `","typed":"fresh"}`
 
 	code, out := g.call(t, localTrust, "POST", "/api/plugins/connectors/install", body)
