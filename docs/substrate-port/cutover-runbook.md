@@ -51,7 +51,7 @@ export SHADOW_UNIT=com.hollis-labs.cerberus.cerberus.cerberus-substrate.service
 
 | Name | Meaning |
 |---|---|
-| `$LEGACY` | The pinned old binary, the slice 0 build of `main` (phase B). Every command "through old" uses it, never `cerberus` on `PATH`, because from D8 that is new (plan 7). |
+| `$LEGACY` | The pinned old binary, the slice 0 build of pre-port `main` (18028ba, the first parent of the #136 merge; phase B). Every command "through old" uses it, never `cerberus` on `PATH`, because from D8 that is new (plan 7). |
 | `$NEW` | The `fleet-install` link to new (`deploy.yaml`, both targets). |
 | `$OLD_DB` | Old's workspace database. It is **not** under `~/.cerberus` (plan rev 11). |
 | `$DATA`, `$OVERRIDE` | New's data directory and operator override file (plan 3). |
@@ -61,7 +61,7 @@ export SHADOW_UNIT=com.hollis-labs.cerberus.cerberus.cerberus-substrate.service
 | `$CONSOLE_UNIT` | Old's console unit (name in the live-facts item). |
 | `$SHADOW_UNIT` | The unit `deploy/cerberus-substrate.cerberus.yaml` renders (tested). |
 | `<host>`, `<owner>`, `<public-name>`, `<cli-on-path>` | The operator host, the owner's username, the console's public hostname, the `cerberus` the owner's shell resolves. |
-| `<run-id>` | The green `build.yml` run of `substrate-port` that the window installs (A2). |
+| `<run-id>` | The green `build.yml` run of `main` that the window installs (A2). The port is on `main` since #136 merged (4e8cbd3, 2026-12-01). |
 
 ### 1.3 Standing rules
 
@@ -163,11 +163,11 @@ go test -count=1 -v -run 'TestCutoverRunbook' ./cmd/cerberus
 - **Stop if:** any slice is missing, a pending tool or pending CLI verb remains (O6), or a test fails.
 - **Rollback:** none (no host change).
 
-### A2. CI builds new on `substrate-port`
+### A2. CI builds new on `main`
 
 ```sh
-gh workflow run build.yml --repo hollis-labs/cerberus --ref substrate-port
-gh run list --repo hollis-labs/cerberus --workflow build.yml --branch substrate-port --status success --limit 1
+gh workflow run build.yml --repo hollis-labs/cerberus --ref main
+gh run list --repo hollis-labs/cerberus --workflow build.yml --branch main --status success --limit 1
 gh run download <run-id> --repo hollis-labs/cerberus --dir <scratch-dir>
 tar -tzf <scratch-dir>/cerberus-<sha12>/cerberus_<version>_linux_amd64.tar.gz
 ```
@@ -256,8 +256,9 @@ systemctl --user cat $DAEMON_UNIT $CONSOLE_UNIT > $RB/b1-units.txt
 
 ### B2. Place `$LEGACY`
 
-Build the slice 0 release of `main` in CI (`build.yml` on `main`) and install its binary; the console binary is the
-same file under the old console's name.
+Install the slice 0 build of pre-port `main` (18028ba, the first parent of the #136 merge; its `build.yml` artifact is
+`cerberus-18028ba27edb`), not a build of today's `main`, which is the port. The console binary is the same file under
+the old console's name.
 
 ```sh
 sha256sum <scratch-dir>/cerberus
@@ -643,10 +644,8 @@ this window.
 $NEW identity setup --username <owner>
 $NEW identity key create --name cerberus-cli --scope cerberus.read,cerberus.operate,cerberus.admin --out ~/.config/cerberus/cli.key
 $NEW identity key create --name cerberus-mcp --scope cerberus.read,cerberus.operate,cerberus.admin --out ~/.config/cerberus/mcp.key
-$NEW identity key create --name tachyon --scope cerberus.read,cerberus.operate,cerberus.admin --out <tachyon-key-file>
-$NEW identity key create --name tether-sysop --scope cerberus.read,cerberus.operate --out <sysop-key-file>
-$NEW identity key create --name hadron --scope <hadron-scopes> --out <hadron-key-file>
-stat -c '%a %U %n' ~/.config/cerberus/cli.key ~/.config/cerberus/mcp.key <tachyon-key-file> <sysop-key-file> <hadron-key-file>
+# Deferred to CW-20261201-0008 (O1, O2, O7): the tachyon, tether-sysop and hadron keys are not minted in this window.
+stat -c '%a %U %n' ~/.config/cerberus/cli.key ~/.config/cerberus/mcp.key
 ```
 
 One more `key create` per other machine caller in plan 6 (O7; deferred to CW-20261201-0008).
@@ -841,6 +840,10 @@ From here on Cerberus is upgraded by `fleet-install` (`--target linux-canonical`
 self-guard stays.
 
 ### F4. Merge
+
+**Done early.** #136 merged `substrate-port` into `main` on 2026-12-01 (4e8cbd3), before phase B; #139 followed
+(1450b8c). Nothing deploys from `main` on its own, so the live host was unaffected. What this step also says still
+holds:
 
 `substrate-port` is merged into `main` through @substrate-manager. `~/.cerberus` stays as the adopted root. Moving
 its directories out is follow-up work, one unit at a time. Old's files, `$LEGACY`, `$SNAP` and `$RB` are kept until

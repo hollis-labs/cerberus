@@ -94,8 +94,8 @@ and were restructured so the guard is visible. **4 remain by design.**
   plan that shows the command. That is the same as main's MCP `cerberus_ssh_exec`. The port's new reach is an
   API key with `cerberus.admin`, which plan D6 decided and the same gate covers. A test sends a command
   containing `;`, `$(...)`, `&&` and quotes, and checks that the transport receives exactly that one command.
-- **`installer.go:122, 141, 172` (`plugin_dir`).** These alerts flow only through the console owner's and the
-  CLI's installs, which keep main's ability to install from any directory the operator names. Every other caller
+- **`installer.go:122, 141, 172` (`plugin_dir`).** These alerts flow only through the CLI's installs and those of a
+  caller holding `cerberus.approve` (since #139's grant model; before it, the console owner's), which keep main's ability to install from any directory the operator names. Every other caller
   is now held to the transfer root (item 2). For the owner and the CLI there is no root to check against: the
   directory is the operator's own choice, as on main. Accepting the install still needs the owner. CodeQL cannot
   tell the callers apart, because the branch that decides is on the principal.
