@@ -257,7 +257,7 @@ func TestApprovalsAllowSelfApproval(t *testing.T) {
 			t.Fatalf("Parse(%v): %v, %v; want %v", c.raw, s.Approvals.AllowSelfApproval(), err, c.want)
 		}
 	}
-	for _, block := range []map[string]any{{"allow_self_approval": 3.0}, {"allow_self_aproval": false}} {
+	for _, block := range []map[string]any{{"allow_self_approval": 3.0}, {"self_approval": false}} {
 		if _, err := Parse(map[string]any{"approvals": block}, "/u/op"); err == nil || !strings.Contains(err.Error(), "cerberus.approvals") {
 			t.Errorf("approvals %v: want an error naming cerberus.approvals, got %v", block, err)
 		}

@@ -215,7 +215,7 @@ func TestAnOwnerSessionDecisionMadeBeforeTheUpgradeIsStillConsumable(t *testing.
 	_ = backend
 	after := asKey("k1", "cerberus.read", "cerberus.operate")
 	args.ApprovalID = a.ID
-	if _, err := svc2.Execute(after, args); err != nil || backend2.stopped != "web" {
+	if _, err = svc2.Execute(after, args); err != nil || backend2.stopped != "web" {
 		t.Fatalf("the approved call after the upgrade: %v", err)
 	}
 	if got, _ := reopened.Get(a.ID); got.Status != approval.Consumed {

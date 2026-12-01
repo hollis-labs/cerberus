@@ -309,10 +309,6 @@ func (g *Gate) liftProof(ctx context.Context, operation string, t audit.Target, 
 	return g.ownerApproval(ctx, opArgs{Connector: "brake", Operation: operation}, t, id, approvalID, "lifting "+id)
 }
 
-// errOwnerPaths names both ways an owner operation is authorized: by a caller holding the
-// approve scope, or by naming an approval such a principal decided.
-const errOwnerPaths = "a caller holding " + ApproveScope + " does it directly; any other caller runs it again with --approval <id> (approval_id) once a principal holding " + ApproveScope + " has approved that request"
-
 // ownerApproval is OwnerApproval for lifting a brake or resetting a suspension.
 func (g *Gate) ownerApproval(ctx context.Context, args opArgs, t audit.Target, id, approvalID, what string) (string, error) {
 	return g.OwnerApproval(ctx, OwnerApprovalRequest{Connector: args.Connector, Operation: args.Operation, Target: t, ArgsDigest: id,
