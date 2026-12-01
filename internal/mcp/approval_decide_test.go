@@ -136,6 +136,8 @@ func TestApprovalDecideMapsTheRoutesRefusals(t *testing.T) {
 			"no approval apr_1", "the approval id from the approval_pending answer"},
 		{cmcp.Refusal{Status: 409, Code: "approval_not_pending", Message: "approval apr_1 is no longer pending"}, "approval_not_pending",
 			"approval apr_1 is no longer pending", "call cerberus_approval_wait with id apr_1"},
+		{cmcp.Refusal{Status: 409, Code: "approval_already_approved", Message: "you have already approved apr_1"}, "approval_already_approved",
+			"already approved apr_1", "your approve already counts"},
 	} {
 		refusal := tc.refusal
 		b := &decideBackend{err: &refusal}
@@ -149,5 +151,24 @@ func TestApprovalDecideMapsTheRoutesRefusals(t *testing.T) {
 		if len(b.calls) != 1 || r.Code != tc.code || !strings.Contains(r.Error, tc.err) || !strings.Contains(r.NextStep, tc.next) {
 			t.Fatalf("%d %s: %s", tc.refusal.Status, tc.refusal.Code, out)
 		}
+	}
+}
+
+// An approve that leaves a multi-approver approval pending says "k of N approved" and to wait.
+func TestApprovalDecideSaysKOfN(t *testing.T) {
+	b := &decideBackend{answer: `{"id":"apr_1","status":"pending","approvers":2,"approvals":[{"approve":true}],"progress":"1 of 2 approved"}`}
+	app := mcpApp(t)
+	if err := cmcp.Register(app, b); err != nil {
+		t.Fatal(err)
+	}
+	cs := connect(t, app, approveScopes)
+	out, isErr := call(t, cs, cmcp.ApprovalDecideTool, map[string]any{"approval_id": "apr_1", "approve": true})
+	var res struct {
+		Success  bool   `json:"success"`
+		NextStep string `json:"next_step"`
+	}
+	if isErr || json.Unmarshal([]byte(out), &res) != nil || !res.Success || !strings.Contains(res.NextStep, "1 of 2 approved") ||
+		!strings.Contains(res.NextStep, "cerberus_approval_wait with id apr_1") {
+		t.Fatalf("partial approve: %v %s", isErr, out)
 	}
 }

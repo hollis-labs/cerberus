@@ -19,8 +19,9 @@ type acceptAll struct{}
 
 func (acceptAll) Verify(approval.Approval, approval.Decision) error { return nil }
 
-// `cerberus audit verify` passes a chain with a sealed grant decision and a sealed
-// owner-session decision (made before grant-based authority), lists a pre-cutover decision as
+// `cerberus audit verify` passes a chain with a sealed grant decision, a sealed
+// owner-session decision (made before grant-based authority) and the two sealed approves of a
+// two-approver approval, lists a pre-cutover decision as
 // legacy, and fails once a forged decision of either kind is appended.
 func TestAuditVerifyChecksTheChainAndTheOwnerSessionSeals(t *testing.T) {
 	secrets.MockStoreForTests()
@@ -59,6 +60,19 @@ func TestAuditVerifyChecksTheChainAndTheOwnerSessionSeals(t *testing.T) {
 	if _, err = store.Decide(granted.ID, grantDecision, v); err != nil {
 		t.Fatal(err)
 	}
+	// Two approvers: each approve is a sealed decision of its own, and both are counted.
+	two, err := store.Request(approval.Approval{Connector: "local", Operation: "apply", ArgsDigest: "hmac-sha256:06", Channel: approval.ChannelOutOfBand, Approvers: 2}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"key:k_first", "user:u_second"} {
+		by := audit.Principal{Kind: "agent", Via: "api", Subject: id, Scopes: []string{gate.ApproveScope}}
+		d := approval.Decision{Approve: true, By: by, KeyFingerprint: gate.GrantProof(id)}
+		d.Assertion = v.Seal(two, d, time.Now())
+		if _, err = store.Decide(two.ID, d, v); err != nil {
+			t.Fatal(err)
+		}
+	}
 	legacy := request("hmac-sha256:02")
 	if _, err = store.Decide(legacy.ID, approval.Decision{Approve: true, By: web, KeyFingerprint: "sha256:passkey", Assertion: []byte(`{"v":2}`)}, acceptAll{}); err != nil {
 		t.Fatal(err)
@@ -67,7 +81,7 @@ func TestAuditVerifyChecksTheChainAndTheOwnerSessionSeals(t *testing.T) {
 	if err = auditVerify(data, &out); err != nil {
 		t.Fatalf("a clean store: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "audit chain intact") || !strings.Contains(out.String(), "2 sealed decision(s) verified, 1 legacy") || !strings.Contains(out.String(), "legacy: "+legacy.ID) {
+	if !strings.Contains(out.String(), "audit chain intact") || !strings.Contains(out.String(), "4 sealed decision(s) verified, 1 legacy") || !strings.Contains(out.String(), "legacy: "+legacy.ID) {
 		t.Fatalf("report:\n%s", out.String())
 	}
 

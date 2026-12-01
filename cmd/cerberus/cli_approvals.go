@@ -124,6 +124,11 @@ it asked for itself is the operator's setting
 			if err != nil {
 				return decideRefusal(err, cl, id)
 			}
+			if approve && decided.Status == approval.Pending {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Approved %s: %s. It stays pending until %d distinct principals holding %s approve it.\n",
+					decided.ID, approvalProgress(decided), decided.RequiredApprovers(), api.ScopeApprove)
+				return err
+			}
 			if approve {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Approved %s. The requester retries the operation with the approval id.\n", decided.ID)
 				return err
@@ -265,6 +270,9 @@ func writeApprovalList(w io.Writer, list gate.ApprovalList, source string) error
 		if a.ExpiredReason == upgradeNote {
 			status += " (re-approval required)"
 		}
+		if a.Approvers > 1 {
+			status += " (" + approvalProgress(a) + ")"
+		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s.%s\t%s\t%s\t%s\t%s\n", a.ID, status, a.Connector, a.Operation, approvalTarget(a),
 			who(a.Principal.Kind, a.Principal.Via, a.Principal.Client), a.Channel, expiry(a))
 	}
@@ -302,6 +310,17 @@ func writeApproval(w io.Writer, a approval.Approval, source string) error {
 		p("  Plan:         %s\n", a.PlanHash)
 	}
 	writeShown(w, a.Shown)
+	if a.Approvers > 1 {
+		// Only an approval asking for more than one approver: one approver reads as it always did.
+		p("  Approvers:    %s\n", approvalProgress(a))
+		for i, d := range a.Approvals {
+			p("    %d. %s at %s", i+1, who(d.By.Kind, d.By.Via, d.By.Client), d.At.UTC().Format(time.RFC3339))
+			if d.KeyFingerprint != "" {
+				p(" with key %s", d.KeyFingerprint)
+			}
+			p("\n")
+		}
+	}
 	if d := a.Decision; d != nil {
 		verb := "denied"
 		if d.Approve {
@@ -374,6 +393,11 @@ func writeShown(w io.Writer, shown *approval.Shown) {
 		p("  (Part of this was too large to store with the approval; the approval still binds the whole plan by its hash.)\n")
 	}
 	p("\n")
+}
+
+// approvalProgress is "k of N approved" for an approval asking for more than one approver.
+func approvalProgress(a approval.Approval) string {
+	return fmt.Sprintf("%d of %d approved", a.ApprovedBy(), a.RequiredApprovers())
 }
 
 func approvalTarget(a approval.Approval) string {

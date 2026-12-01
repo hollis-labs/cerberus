@@ -332,6 +332,9 @@ type OwnerApprovalRequest struct {
 	Rule, Reason string
 	// Plan, when set, is the plan the approver is shown and the approval binds to by its hash.
 	Plan func(context.Context) (plan.Plan, error)
+	// Approvers is how many distinct principals holding ApproveScope must approve (the policy
+	// rule's approvers, on an OwnerAuthorized call policy asked to approve); 0 or 1 is one.
+	Approvers int
 }
 
 // OwnerApproval is an owner operation's extra step, by grant, on any surface (MCP included):
@@ -359,6 +362,7 @@ func (c *Call) PolicyApproves() bool { return c != nil && c.policyApprove != nil
 func (c *Call) OwnerApproval(ctx context.Context, r OwnerApprovalRequest) (string, error) {
 	if res := c.policyApprove; res != nil {
 		r.Reason += fmt.Sprintf("; policy also asks for an approval (rule %s), which this one approval meets", decidingRule(*res))
+		r.Approvers = max(r.Approvers, approversOf(*res))
 	}
 	proof, id, planHash, err := c.g.ownerApprovalFor(ctx, r)
 	if err == nil && id != "" {
@@ -383,7 +387,12 @@ func (g *Gate) ownerApprovalFor(ctx context.Context, r OwnerApprovalRequest) (pr
 	what := r.What
 	p := principalFor(ctx, Spec{})
 	selfOK := g.broker.AllowsSelfApproval()
-	if r.ApprovalID == "" && CanApprove(p) && selfOK {
+	// Met directly: a caller holding ApproveScope is the one approver the step asks for. Where it
+	// asks for more (r.Approvers > 1), meeting it directly counts as one approval only: the
+	// approval is asked for and approved by the caller in the same call, and stays pending for
+	// the others, who approve it out of band.
+	direct := r.ApprovalID == "" && CanApprove(p) && selfOK
+	if direct && r.Approvers <= 1 {
 		return GrantProof(identityOf(p)), "", "", nil
 	}
 	broker := g.broker
@@ -399,13 +408,24 @@ func (g *Gate) ownerApprovalFor(ctx context.Context, r OwnerApprovalRequest) (pr
 	}
 	if r.ApprovalID == "" {
 		intent := audit.Record{OperationID: audit.NewID(), Principal: p, Connector: args.Connector, Operation: args.Operation, Effect: string(contract.EffectAdmin), Target: r.Target, ArgsDigest: r.ArgsDigest}
-		a, rerr := broker.request(ctx, intent, policy.Result{Decision: policy.Approve, Matched: []policy.Match{{Rule: r.Rule, Decision: policy.Approve, Reason: r.Reason}}},
+		match := policy.Match{Rule: r.Rule, Decision: policy.Approve, Reason: r.Reason}
+		if r.Approvers > 1 {
+			match.Approval = &policy.Approval{Channel: approval.ChannelOutOfBand, Approvers: r.Approvers}
+		}
+		a, rerr := broker.request(ctx, intent, policy.Result{Decision: policy.Approve, Matched: []policy.Match{match}},
 			approval.ChannelOutOfBand, approval.ScopeOnce, 30*time.Minute, snap, nil)
 		if rerr != nil {
 			return "", "", "", codedError(args, CodeAuditUnavailable, rerr)
 		}
 		who := "a principal holding " + ApproveScope
-		if CanApprove(p) {
+		switch {
+		case direct:
+			// The caller's own approve is the first of several.
+			if a, rerr = broker.DecideAs(ctx, a.ID, ApprovalDecisionArgs{Approve: true, Reason: "met directly by the caller, which holds " + ApproveScope}); rerr != nil {
+				return "", "", "", consumeRefusal(args, a.ID, a, rerr)
+			}
+			who = fmt.Sprintf("%d more principal(s) holding %s (your approve is one: %s)", a.RequiredApprovers()-a.ApprovedBy(), ApproveScope, a.Progress)
+		case CanApprove(p):
 			// Only self-approval being off brings a holder here.
 			who = "another principal holding " + ApproveScope + " (self-approval is off)"
 		}
@@ -421,7 +441,7 @@ func (g *Gate) ownerApprovalFor(ctx context.Context, r OwnerApprovalRequest) (pr
 	// same-uid process could write an approval met on a terminal (H-b); the
 	// out-of-band decision's grant seal is verified on consume.
 	a, err := broker.Consume(ctx, r.ApprovalID, approval.ConsumeCheck{Connector: args.Connector, Operation: args.Operation, Principal: p, Target: r.Target,
-		ArgsDigest: r.ArgsDigest, PlanHash: snap.Hash, RequireOutOfBand: true})
+		ArgsDigest: r.ArgsDigest, PlanHash: snap.Hash, RequireOutOfBand: true, RequireApprovers: r.Approvers})
 	if err != nil {
 		return "", "", "", consumeRefusal(args, r.ApprovalID, a, err)
 	}

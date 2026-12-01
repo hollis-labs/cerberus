@@ -108,6 +108,8 @@ func approvalErrorCode(err error, status int) string {
 		return "approval_expired"
 	case errors.Is(err, approval.ErrNotPending):
 		return "approval_not_pending"
+	case errors.Is(err, approval.ErrAlreadyApproved):
+		return "approval_already_approved"
 	case errors.Is(err, approval.ErrNotApproved):
 		return "approval_not_approved"
 	case errors.Is(err, approval.ErrNotBreakGlass):

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hollis-labs/cerberus/internal/approval"
+	"github.com/hollis-labs/cerberus/internal/audit"
 	"github.com/hollis-labs/cerberus/internal/redact"
 )
 
@@ -45,10 +47,21 @@ func (b *Broker) checkDecider(a approval.Approval, d approval.Decision) error {
 	if !CanApprove(d.By) {
 		return errNoApproveScope
 	}
-	if !b.AllowsSelfApproval() && SameIdentity(a.Principal, d.By) {
+	if !b.AllowsSelfApproval() && requestedBy(a.Principal, d.By) {
 		return errSelfApproval
 	}
 	return nil
+}
+
+// requestedBy reports whether decider is the identity that asked for an approval: the
+// requester itself, or the caller automation asked for it on behalf of (a pipeline run's
+// starter, Principal.OnBehalfOfSubject).
+func requestedBy(requester, decider audit.Principal) bool {
+	if SameIdentity(requester, decider) {
+		return true
+	}
+	starter := strings.TrimSpace(requester.OnBehalfOfSubject)
+	return starter != "" && starter == identityOf(decider)
 }
 
 // DecideAs records a decision made by the caller behind ctx: its principal
@@ -100,6 +113,8 @@ func ApprovalErrorStatus(err error, id string) (int, string) {
 		return http.StatusConflict, redact.Guidance("approval %s is not approved, so there is nothing to revoke", id).Error()
 	case errors.Is(err, approval.ErrNotBreakGlass):
 		return http.StatusConflict, redact.Guidance("approval %s is not a break-glass use with an open follow-up; `cerberus status` lists the ones that are", id).Error()
+	case errors.Is(err, approval.ErrAlreadyApproved):
+		return http.StatusConflict, redact.Guidance("you have already approved %s, and an identity counts once: it stays pending until enough other principals holding %s approve it; `cerberus approvals show %s` shows how many have", id, ApproveScope, id).Error()
 	case errors.Is(err, approval.ErrNoPresence):
 		return http.StatusForbidden, redact.Guidance("approval %s must be approved out of band, by a principal holding %s, whose decision is sealed with its identity; this decision carries no such proof", id, ApproveScope).Error()
 	case errors.Is(err, errNoApproveScope), errors.Is(err, errSelfApproval):

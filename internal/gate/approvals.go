@@ -79,11 +79,18 @@ func (b *Broker) Request(ctx context.Context, intent audit.Record, res policy.Re
 	return b.request(ctx, intent, res, channel, scope, ttl, snap, nil)
 }
 
+// The approval asks for as many distinct approvers as the matching rules do
+// (approversOf), when it is met out of band; break glass gets past the
+// number (P3-5b), so its approval asks for one.
 func (b *Broker) request(ctx context.Context, intent audit.Record, res policy.Result, channel, scope string, ttl time.Duration, snap PlanSnapshot, bg *approval.BreakGlass) (approval.Approval, error) {
+	approvers := 0
+	if bg == nil && channel == approval.ChannelOutOfBand {
+		approvers = approversOf(res)
+	}
 	a, err := b.store.Request(approval.Approval{
 		Principal: intent.Principal, Connector: intent.Connector, Operation: intent.Operation, Effect: intent.Effect,
 		Target: intent.Target, ArgsDigest: intent.ArgsDigest, PlanHash: snap.Hash, Shown: snap.Shown, Rule: decidingRule(res), Reason: res.Reason(),
-		Channel: channel, Scope: scope, RequestOperationID: intent.OperationID, BreakGlass: bg,
+		Channel: channel, Scope: scope, Approvers: approvers, RequestOperationID: intent.OperationID, BreakGlass: bg,
 	}, ttl)
 	if err != nil {
 		return approval.Approval{}, err
@@ -93,11 +100,20 @@ func (b *Broker) request(ctx context.Context, intent audit.Record, res policy.Re
 }
 
 // Decide records a decision, verifying an out-of-band one's proof (for the
-// default verifier, the grant proof and seal DecideAs sets).
+// default verifier, the grant proof and seal DecideAs sets). An approve that
+// leaves a multi-approver approval pending is recorded as
+// approval_approve_recorded, not approval_decided: nothing is decided yet.
 func (b *Broker) Decide(ctx context.Context, id string, d approval.Decision) (approval.Approval, error) {
 	a, err := b.store.Decide(id, d, b.verifier)
 	if err != nil {
 		return a, err
+	}
+	if a.Status == approval.Pending {
+		b.recordWith(ctx, audit.KindApprovalApproveRecorded, a, "", func(ref *audit.ApprovalRef) {
+			by := d.By
+			ref.DecidedBy, ref.KeyFingerprint = &by, d.KeyFingerprint
+		})
+		return a, nil
 	}
 	b.record(ctx, audit.KindApprovalDecided, a, "")
 	if d.Approve && a.IsGrant() {
@@ -200,6 +216,9 @@ func (b *Broker) recordWith(ctx context.Context, kind string, a approval.Approva
 	if a.Decision != nil {
 		by := a.Decision.By
 		ref.DecidedBy, ref.KeyFingerprint, ref.DecidedSameSurface = &by, a.Decision.KeyFingerprint, a.Decision.SameSurface
+	}
+	if a.Approvers > 1 {
+		ref.Approvers, ref.Approved = a.Approvers, a.ApprovedBy()
 	}
 	if with != nil {
 		with(ref)

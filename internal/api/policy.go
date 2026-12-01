@@ -597,8 +597,9 @@ func recordedTarget(rec audit.Record) target.Target {
 }
 
 // readiness is old's, for the console: an approve is met by a principal holding
-// cerberus.approve, so it is always ready. A rule asking for more approvers than one is not
-// enforced yet: one approval meets it, and the report says so.
+// cerberus.approve, so it is always ready. A rule asking for more approvers than one is enforced:
+// the approval is met out of band and stays pending until that many distinct identities holding
+// cerberus.approve approve it.
 func readiness(row ReportRow) (bool, string) {
 	switch {
 	case row.Now == string(policy.Allow):
@@ -606,7 +607,7 @@ func readiness(row ReportRow) (bool, string) {
 	case row.Now == string(policy.Deny):
 		return true, "nothing can: policy denies it"
 	case row.Approvers > 1:
-		return true, fmt.Sprintf("%d approvers asked, not enforced yet: one approval by a principal holding cerberus.approve meets it", row.Approvers)
+		return true, fmt.Sprintf("out-of-band approval by %d distinct principals holding cerberus.approve (the requester counts only when cerberus.approvals.allow_self_approval is on)", row.Approvers)
 	case row.Channel == approval.ChannelOutOfBand:
 		return true, "out-of-band approval by a principal holding cerberus.approve"
 	default:

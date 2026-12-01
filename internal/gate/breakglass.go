@@ -89,7 +89,7 @@ func (g *Gate) breakGlassOnCall(ctx context.Context, call *Call, spec Spec, req 
 		}
 		// On a protected target the retry must spend an out-of-band approval,
 		// whatever channel the store says this one was met on (H4).
-		if err := g.consumeApproval(ctx, call, spec, protectedTarget(req.Target) || !broker.AllowsSelfApproval()); err != nil {
+		if err := g.consumeApproval(ctx, call, spec, protectedTarget(req.Target) || !broker.AllowsSelfApproval(), 0); err != nil {
 			return err
 		}
 		g.notify("Cerberus: break glass used", fmt.Sprintf("%s.%s on %s: %s", spec.Connector, spec.Operation, name, bg.Reason))
@@ -134,7 +134,7 @@ func (g *Gate) breakGlassOnCall(ctx context.Context, call *Call, spec Spec, req 
 		return consumeRefusal(args, a.ID, a, err)
 	}
 	spec.ApprovalID = a.ID
-	if err := g.consumeApproval(ctx, call, spec, false); err != nil {
+	if err := g.consumeApproval(ctx, call, spec, false, 0); err != nil {
 		return err
 	}
 	g.notify("Cerberus: break glass used", fmt.Sprintf("%s.%s on %s: %s", spec.Connector, spec.Operation, name, bg.Reason))

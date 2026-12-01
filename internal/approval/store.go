@@ -33,6 +33,23 @@ const (
 	// EventAcked is the operator acknowledging a break-glass use's
 	// follow-up (P3-5b).
 	EventAcked = "acked"
+	// EventApproveRecorded is one approve, short of the last, on an
+	// approval asking for more than one approver (Approval.Approvers): it
+	// is added to Approval.Approvals and the approval stays pending.
+	//
+	// Multi-approver in the event file, additive only: an approval asking
+	// for N > 1 approvers carries approvers: N on its requested event; each
+	// approve before the N-th is an approve_recorded event, and the N-th is
+	// an ordinary decided event, which approves it as before (and is its
+	// Decision). Every one carries its own decision and seal, and Consume
+	// and a grant's use verify all of them and count their distinct
+	// deciders (DeciderKey). A deny is an ordinary decided event at any
+	// point. An approval with one approver is written exactly as before:
+	// no approvers field, one decided event, no approvals. approve_recorded
+	// is not restrictive, so past a broken chain it is not applied, like
+	// any approve; a build that does not know it reports it and skips it,
+	// so the approval never reaches approved there on fewer approves.
+	EventApproveRecorded = "approve_recorded"
 )
 
 // Event is one line of the store: a transition of one approval, hash-chained
@@ -77,6 +94,12 @@ var (
 	// ErrWeakerChannel is an approval met on a weaker channel than the
 	// call needs now: a terminal confirmation where a passkey is required.
 	ErrWeakerChannel = errors.New("the approval was met on a weaker channel than this call needs")
+	// ErrAlreadyApproved is an approve by an identity that has already
+	// approved this approval: on a multi-approver approval it counts once.
+	ErrAlreadyApproved = errors.New("this identity has already approved the approval")
+	// ErrTooFewApprovers is an approval approved by fewer distinct
+	// identities than it, or policy as it reads now, asks for.
+	ErrTooFewApprovers = errors.New("the approval has fewer distinct approvers than this call needs")
 )
 
 // Store is the event store and the state folded from it.
@@ -192,6 +215,12 @@ func (s *Store) apply(ev Event) error {
 		}
 		a := *ev.Approval
 		a.Status = Pending
+		// The approves so far are folded from their own events, never read
+		// off the request.
+		a.Approvals, a.Progress = nil, ""
+		if a.Approvers > 1 {
+			a.Progress = a.progress()
+		}
 		s.state[a.ID] = &a
 		return nil
 	}
@@ -200,11 +229,34 @@ func (s *Store) apply(ev Event) error {
 		return fmt.Errorf("%s event for unknown approval %s", ev.Type, ev.ApprovalID)
 	}
 	switch ev.Type {
+	case EventApproveRecorded:
+		if a.Status != Pending || ev.Decision == nil || !ev.Decision.Approve || a.Approvers <= 1 {
+			return fmt.Errorf("approve recorded from %s (approvers %d)", a.Status, a.Approvers)
+		}
+		if err := a.countsAnother(*ev.Decision); err != nil {
+			return err
+		}
+		if a.ApprovedBy()+1 >= a.RequiredApprovers() {
+			return errors.New("approve recorded where it is the last approve, which is a decided event")
+		}
+		a.Approvals = append(a.Approvals, *ev.Decision)
+		a.Progress = a.progress()
 	case EventDecided:
 		if a.Status != Pending || ev.Decision == nil {
 			return fmt.Errorf("decided from %s", a.Status)
 		}
 		d := *ev.Decision
+		if d.Approve && a.Approvers > 1 {
+			// The last approve of several: it decides only once it makes N.
+			if err := a.countsAnother(d); err != nil {
+				return err
+			}
+			if a.ApprovedBy()+1 < a.RequiredApprovers() {
+				return fmt.Errorf("decided approved with %d of %d approvers", a.ApprovedBy()+1, a.RequiredApprovers())
+			}
+			a.Approvals = append(a.Approvals, d)
+			a.Progress = a.progress()
+		}
 		a.Decision = &d
 		if d.Approve {
 			a.Status = Approved
@@ -324,7 +376,11 @@ func (s *Store) Request(a Approval, ttl time.Duration) (Approval, error) {
 	if a.IsGrant() {
 		a.TTL = ttl
 	}
-	a.Decision = nil
+	a.Decision, a.Approvals, a.Progress = nil, nil, ""
+	if a.Approvers <= 1 {
+		// One approver is written as it always was.
+		a.Approvers = 0
+	}
 	if err := s.append(Event{Type: EventRequested, ApprovalID: a.ID, Approval: &a}); err != nil {
 		return Approval{}, err
 	}
@@ -434,6 +490,11 @@ func (s *Store) Decide(id string, d Decision, verifier PresenceVerifier) (Approv
 	case view.Status != Pending:
 		return view, ErrNotPending
 	}
+	if d.Approve && a.Approvers > 1 {
+		if err := a.countsAnother(d); err != nil {
+			return view, err
+		}
+	}
 	if d.Approve && a.Channel == ChannelOutOfBand {
 		if verifier == nil {
 			verifier = NoPresence{}
@@ -443,10 +504,54 @@ func (s *Store) Decide(id string, d Decision, verifier PresenceVerifier) (Approv
 		}
 	}
 	d.At = s.now().UTC()
-	if err := s.append(Event{Type: EventDecided, ApprovalID: id, Decision: &d}); err != nil {
+	typ := EventDecided
+	if d.Approve && a.Approvers > 1 && a.ApprovedBy()+1 < a.RequiredApprovers() {
+		// Short of N: recorded, and the approval stays pending.
+		typ = EventApproveRecorded
+	}
+	if err := s.append(Event{Type: typ, ApprovalID: id, Decision: &d}); err != nil {
 		return Approval{}, err
 	}
 	return *s.state[id], nil
+}
+
+// countsAnother refuses an approve by an identity already among the
+// approval's approvers.
+func (a *Approval) countsAnother(d Decision) error {
+	key := DeciderKey(d)
+	for _, prev := range a.Approvals {
+		if DeciderKey(prev) == key {
+			return ErrAlreadyApproved
+		}
+	}
+	return nil
+}
+
+// checkApproves is what an approved approval must still show when it is
+// used: every approving decision of an out-of-band approval verifies (one
+// edited or forged seal among several refuses it), and its distinct
+// approvers are as many as it asked for and as many as require (policy as
+// it reads now). With one approver this is the one Decision verified, as
+// before.
+func checkApproves(a *Approval, verifier PresenceVerifier, require int) error {
+	if a.Channel == ChannelOutOfBand {
+		if verifier == nil {
+			verifier = NoPresence{}
+		}
+		approves := a.Approves()
+		if len(approves) == 0 {
+			return ErrNoPresence
+		}
+		for _, d := range approves {
+			if err := verifier.Verify(*a, d); err != nil {
+				return err
+			}
+		}
+	}
+	if a.ApprovedBy() < max(a.RequiredApprovers(), require) {
+		return ErrTooFewApprovers
+	}
+	return nil
 }
 
 // ConsumeCheck is what a consume must match: the call's arguments and plan,
@@ -470,6 +575,9 @@ type ConsumeCheck struct {
 	// for this call: an approval the store says was met on a terminal does
 	// not do, whatever channel it was asked on (H4).
 	RequireOutOfBand bool
+	// RequireApprovers is how many distinct approvers policy as it reads
+	// now asks for: an approval approved by fewer does not do.
+	RequireApprovers int
 }
 
 // Consume spends an approved approval on one call, write-ahead: the consumed
@@ -490,7 +598,7 @@ func (s *Store) Consume(id string, check ConsumeCheck, verifier PresenceVerifier
 		// and requester, not to one call's arguments.
 		return s.use(a, view, GrantCheck{Connector: check.Connector, Operation: check.Operation, Target: check.Target,
 			Principal: check.Principal, OperationID: check.OperationID, ReauthorizedDeny: check.ReauthorizedDeny,
-			RequireOutOfBand: check.RequireOutOfBand}, verifier)
+			RequireOutOfBand: check.RequireOutOfBand, RequireApprovers: check.RequireApprovers}, verifier)
 	}
 	switch {
 	case view.Status == Expired:
@@ -510,16 +618,8 @@ func (s *Store) Consume(id string, check ConsumeCheck, verifier PresenceVerifier
 	case check.RequireOutOfBand && a.Channel != ChannelOutOfBand:
 		return view, ErrWeakerChannel
 	}
-	if a.Channel == ChannelOutOfBand {
-		if verifier == nil {
-			verifier = NoPresence{}
-		}
-		if a.Decision == nil {
-			return view, ErrNoPresence
-		}
-		if err := verifier.Verify(*a, *a.Decision); err != nil {
-			return view, err
-		}
+	if err := checkApproves(a, verifier, check.RequireApprovers); err != nil {
+		return view, err
 	}
 	if err := s.append(Event{Type: EventConsumed, ApprovalID: id, OperationID: check.OperationID}); err != nil {
 		return Approval{}, err

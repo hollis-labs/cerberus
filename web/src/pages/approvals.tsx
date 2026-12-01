@@ -107,6 +107,7 @@ export function ApprovalDetail({
     <section className="panel stack" aria-label={`Approval ${a.id}`}>
       <div>
         <Pill tone={statusTone(a.status)}>{a.status}</Pill>{" "}
+        {a.progress ? <span className="text-fg-muted">({a.progress}) </span> : null}
         <span className="mono">
           {a.connector}.{a.operation}
         </span>{" "}

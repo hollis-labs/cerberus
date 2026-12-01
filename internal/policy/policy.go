@@ -49,7 +49,9 @@ func (d Decision) Rank() int {
 // Valid reports a decision in the vocabulary.
 func (d Decision) Valid() bool { return d.Rank() < 4 }
 
-// Approval says how an approve decision is met (P3). Recorded now; inert.
+// Approval says how an approve decision is met (P3): the channel, how many distinct principals
+// holding cerberus.approve must approve (Approvers; more than one is met out of band), and the
+// scope and TTL of what is approved.
 type Approval struct {
 	Channel   string        `yaml:"channel,omitempty" json:"channel,omitempty"`
 	Approvers int           `yaml:"approvers,omitempty" json:"approvers,omitempty"`

@@ -264,6 +264,7 @@ func principalFor(ctx context.Context, spec Spec) audit.Principal {
 	p := audit.Principal{Surface: string(CallerSurfaceFrom(ctx)), SelfReported: true}
 	if who, ok := PrincipalFrom(ctx); ok {
 		p.Kind, p.Via, p.Client, p.Session, p.OnBehalfOf = string(who.Kind), who.Via, who.Client, who.Session, who.OnBehalfOf
+		p.OnBehalfOfSubject = who.OnBehalfOfSubject
 		p.SelfReported = who.SelfReported
 		// Who the caller is and what it holds, as the HTTP layer authenticated it (any kind
 		// of caller), or a verified bearer token's (WP-S8): a decision and a request record

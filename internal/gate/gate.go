@@ -275,7 +275,7 @@ func (g *Gate) enforceDecision(ctx context.Context, call *Call, spec Spec, req p
 		// A policy that relaxed to allow since the approval was given still
 		// spends it, so the record shows it was used (D8).
 		if spec.ApprovalID != "" {
-			return g.consumeApproval(ctx, call, spec, false)
+			return g.consumeApproval(ctx, call, spec, false, 0)
 		}
 		return nil
 	case policy.DryRunOnly:
@@ -304,7 +304,7 @@ func (g *Gate) enforceDecision(ctx context.Context, call *Call, spec Spec, req p
 			// The channel policy asks for now, not the one the store says
 			// the approval was met on (H4).
 			channel, _, _ := approvalTerms(req.Target, res)
-			return g.consumeApproval(ctx, call, spec, channel == approval.ChannelOutOfBand)
+			return g.consumeApproval(ctx, call, spec, channel == approval.ChannelOutOfBand, approversOf(res))
 		}
 		if used, err := g.useGrant(ctx, call, spec, req, res); used || err != nil {
 			return err
@@ -390,7 +390,8 @@ func (g *Gate) useGrant(ctx context.Context, call *Call, spec Spec, req policy.R
 		return false, nil
 	}
 	a, err := broker.UseGrant(ctx, approval.GrantCheck{Connector: spec.Connector, Operation: spec.Operation, Target: call.intent.Target,
-		Principal: call.intent.Principal, OperationID: call.intent.OperationID, RequireOutOfBand: channel == approval.ChannelOutOfBand})
+		Principal: call.intent.Principal, OperationID: call.intent.OperationID, RequireOutOfBand: channel == approval.ChannelOutOfBand,
+		RequireApprovers: approversOf(res)})
 	switch {
 	case errors.Is(err, approval.ErrNotFound):
 		return false, nil
@@ -405,7 +406,7 @@ func (g *Gate) useGrant(ctx context.Context, call *Call, spec Spec, req policy.R
 // recomputing its plan the same way it was computed when the approval was
 // asked for (I6). What the call runs under is written on its records: the
 // outcome carries approval_id and plan_hash.
-func (g *Gate) consumeApproval(ctx context.Context, call *Call, spec Spec, requireOutOfBand bool) error {
+func (g *Gate) consumeApproval(ctx context.Context, call *Call, spec Spec, requireOutOfBand bool, requireApprovers int) error {
 	args := opArgs{Connector: spec.Connector, Operation: spec.Operation}
 	broker := g.broker
 	if broker == nil {
@@ -418,7 +419,8 @@ func (g *Gate) consumeApproval(ctx context.Context, call *Call, spec Spec, requi
 			redact.GuidanceWrap(err, "approval %s cannot be checked against the plan, which could not be computed now, so nothing ran", spec.ApprovalID))
 	}
 	a, err := broker.Consume(ctx, spec.ApprovalID, approval.ConsumeCheck{Connector: spec.Connector, Operation: spec.Operation, Principal: call.intent.Principal, Target: call.intent.Target,
-		ArgsDigest: call.intent.ArgsDigest, PlanHash: planHash, OperationID: call.intent.OperationID, RequireOutOfBand: requireOutOfBand})
+		ArgsDigest: call.intent.ArgsDigest, PlanHash: planHash, OperationID: call.intent.OperationID, RequireOutOfBand: requireOutOfBand,
+		RequireApprovers: requireApprovers})
 	if err != nil {
 		return consumeRefusal(args, spec.ApprovalID, a, err)
 	}
@@ -459,6 +461,9 @@ func consumeRefusal(args opArgs, id string, a approval.Approval, err error) erro
 	case errors.Is(err, approval.ErrNoPresence):
 		return codedError(args, CodeApprovalRequired,
 			redact.Guidance("approval %s was not approved by a principal holding cerberus.approve with a sealed decision, so it carries no verification this Cerberus accepts; nothing ran", a.ID))
+	case errors.Is(err, approval.ErrTooFewApprovers):
+		return codedError(args, CodeApprovalRequired,
+			redact.Guidance("approval %s was approved by %d distinct principal(s), and this call now needs more (policy asks for more approvers than it did); nothing ran. Retry without the approval id to ask again", a.ID, a.ApprovedBy()))
 	}
 	return codedError(args, CodeAuditUnavailable, err)
 }
@@ -487,10 +492,24 @@ func approvalTerms(t target.Target, res policy.Result) (channel, scope string, t
 			ttl = m.Approval.TTL
 		}
 	}
-	if protectedTarget(t) {
+	if protectedTarget(t) || approversOf(res) > 1 {
+		// More than one approver is never met at one terminal: each one
+		// approves out of band, sealed with its own identity.
 		channel = approval.ChannelOutOfBand
 	}
 	return channel, scope, ttl
+}
+
+// approversOf is how many distinct approvers the matching approve rules ask
+// for: the most any of them does (0 when none says).
+func approversOf(res policy.Result) int {
+	n := 0
+	for _, m := range res.Matched {
+		if m.Decision == policy.Approve && m.Approval != nil && m.Approval.Approvers > n {
+			n = m.Approval.Approvers
+		}
+	}
+	return n
 }
 
 // ApprovalChannel is how an approve decision on t would have to be met
@@ -499,12 +518,7 @@ func approvalTerms(t target.Target, res policy.Result) (channel, scope string, t
 // gate uses when it asks the broker, exported for `cerberus policy report`.
 func ApprovalChannel(t target.Target, res policy.Result) (channel string, approvers int) {
 	channel, _, _ = approvalTerms(t, res)
-	for _, m := range res.Matched {
-		if m.Decision == policy.Approve && m.Approval != nil && m.Approval.Approvers > approvers {
-			approvers = m.Approval.Approvers
-		}
-	}
-	return channel, approvers
+	return channel, approversOf(res)
 }
 
 // protectedTarget is a prod, shared or not-ours target, or one whose labels
@@ -534,6 +548,9 @@ type ApprovalRef struct {
 	// Channel is how the approval is met. tty_confirm tells a CLI on a
 	// terminal it can show the plan and confirm on the call (P3-3).
 	Channel string `json:"channel,omitempty"`
+	// Progress is "k of N approved" on an approval that asks for more than
+	// one approver.
+	Progress string `json:"progress,omitempty"`
 }
 
 // approvalPendingError is approval_pending for a, as Guidance: every part of
@@ -579,7 +596,7 @@ func decidingRule(res policy.Result) string {
 // passkey-setup hint for an out-of-band approval; with passkeys gone there is
 // nothing to set up.
 func approvalReference(a approval.Approval) *ApprovalRef {
-	return &ApprovalRef{ID: a.ID, ExpiresAt: a.ExpiresAt, ApproveWith: ApproveWith(a), Channel: a.Channel}
+	return &ApprovalRef{ID: a.ID, ExpiresAt: a.ExpiresAt, ApproveWith: ApproveWith(a), Channel: a.Channel, Progress: a.Progress}
 }
 
 // ApproveWith is how a is decided, for a caller told to wait for it: by any principal holding
@@ -587,6 +604,10 @@ func approvalReference(a approval.Approval) *ApprovalRef {
 // approval.Approval.ApproveWith is replaced here. Tachyon and tether sysop display approve_with
 // (or pass the body through) and do not parse it.
 func ApproveWith(a approval.Approval) string {
+	if a.Approvers > 1 {
+		return fmt.Sprintf("%d distinct principals holding %s approve it (%d so far): `cerberus approvals approve %s`, or on the console: %s",
+			a.Approvers, ApproveScope, a.ApprovedBy(), a.ID, ConsoleApprovalLink(a.ID))
+	}
 	return "a principal holding " + ApproveScope + " approves it: `cerberus approvals approve " + a.ID + "`, or on the console: " + ConsoleApprovalLink(a.ID)
 }
 

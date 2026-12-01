@@ -70,7 +70,19 @@ func approvalDecide(ctx context.Context, b Backend, args map[string]any) (any, e
 		return nil, decideRefusal(err, id)
 	}
 	next := redact.Guidance("denied: the call it was asked for does not run under it")
-	if approve {
+	var head struct {
+		Status    string            `json:"status"`
+		Approvers int               `json:"approvers"`
+		Approvals []json.RawMessage `json:"approvals"`
+	}
+	_ = json.Unmarshal(raw, &head)
+	switch {
+	case approve && head.Status == "pending" && head.Approvers > 1:
+		// One approve of several: the approval stays pending for the others.
+		next = redact.Guidance("%d of %d approved: approval %s stays pending until %d distinct principals holding cerberus.approve approve it; "+
+			"this identity counts once. Call cerberus_approval_wait with id %s, and once it is approved retry the call with approval_id %s",
+			len(head.Approvals), head.Approvers, id, head.Approvers, id, id)
+	case approve:
 		next = redact.Guidance("approved: retry the call that asked for it, with the same arguments and approval_id %s. It can be used once", id)
 	}
 	return approvalDecideResult{Success: true, Approval: raw, NextStep: next.Error()}, nil
@@ -96,6 +108,9 @@ func decideRefusal(err error, id string) error {
 	case r.Status == http.StatusNotFound:
 		return decideFailure(redact.Guidance("no approval %s", id).Error(), r.Code,
 			redact.Guidance("check the id: use the approval id from the approval_pending answer").Error())
+	case r.Status == http.StatusConflict && r.Code == "approval_already_approved":
+		return decideFailure(r.Message, r.Code,
+			redact.Guidance("your approve already counts; other principals holding cerberus.approve approve it. Call cerberus_approval_wait with id %s to see when it is approved", id).Error())
 	case r.Status == http.StatusConflict:
 		return decideFailure(r.Message, r.Code,
 			redact.Guidance("it is not pending any more: call cerberus_approval_wait with id %s to see what happened to it", id).Error())

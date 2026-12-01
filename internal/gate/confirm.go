@@ -139,7 +139,7 @@ func (g *Gate) confirmOnCall(ctx context.Context, call *Call, spec Spec, req pol
 		return consumeRefusal(args, a.ID, a, err)
 	}
 	spec.ApprovalID = a.ID
-	return g.consumeApproval(ctx, call, spec, channel == approval.ChannelOutOfBand)
+	return g.consumeApproval(ctx, call, spec, channel == approval.ChannelOutOfBand, 0)
 }
 
 // confirmInProcess is confirming on the call with no daemon (D3): nothing

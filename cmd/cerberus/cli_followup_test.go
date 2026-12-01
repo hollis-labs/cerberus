@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -607,5 +608,34 @@ func TestPendingVerbsAnswerPending(t *testing.T) {
 	root.SetArgs([]string{"schedule", "list"})
 	if err := root.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "the scheduler is off in this Cerberus (cerberus.scheduler.enabled)") {
 		t.Fatalf("schedule list: %v", err)
+	}
+}
+
+// An approve that leaves a multi-approver approval pending says how many have approved of how
+// many; list and show say it too. An approval with one approver reads as main's (the goldens).
+func TestApprovalsSayKOfN(t *testing.T) {
+	body := `{"id":"apr_2","status":"pending","approvers":2,"approvals":[{"approve":true,"by":{"kind":"agent","surface":"socket","via":"api","client":"key:k_a","self_reported":false,"subject":"key:k_a"},"at":"2026-11-30T12:00:00Z","key_fingerprint":"grant:0123456789abcdef"}],"progress":"1 of 2 approved"}`
+	_, client := newDecideServer(t, http.StatusOK, body)
+	out, _, err := runCLI(t, []*cobra.Command{approvalsCommand(client)}, "", "approvals", "approve", "apr_2")
+	if err != nil || out != "Approved apr_2: 1 of 2 approved. It stays pending until 2 distinct principals holding cerberus.approve approve it.\n" {
+		t.Fatalf("approve: %q %v", out, err)
+	}
+	var a approval.Approval
+	if err = json.Unmarshal([]byte(body), &a); err != nil {
+		t.Fatal(err)
+	}
+	var show bytes.Buffer
+	if err = writeApproval(&show, a, approvalsSource); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(show.String(), "  Approvers:    1 of 2 approved\n    1. agent via api (key:k_a) at 2026-11-30T12:00:00Z with key grant:0123456789abcdef\n") {
+		t.Fatalf("show:\n%s", show.String())
+	}
+	var list bytes.Buffer
+	if err = writeApprovalList(&list, gate.ApprovalList{Approvals: []approval.Approval{a}}, approvalsSource); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(list.String(), "pending (1 of 2 approved)") {
+		t.Fatalf("list:\n%s", list.String())
 	}
 }

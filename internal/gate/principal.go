@@ -34,6 +34,12 @@ type Principal struct {
 	Client     string `json:"client,omitempty"`
 	Session    string `json:"session,omitempty"`
 	OnBehalfOf string `json:"on_behalf_of,omitempty"`
+	// OnBehalfOfSubject is the identity (Subject) of the caller automation
+	// acts for: a pipeline run's starter. Set by Cerberus, never from a
+	// claim. It is not this principal's identity and carries none of the
+	// starter's grants; the self-approval setting compares it, so with
+	// self-approval off the starter does not approve the run's approvals.
+	OnBehalfOfSubject string `json:"on_behalf_of_subject,omitempty"`
 	// ActingFor is the kind of caller automation acts for: a pipeline run's
 	// initiator. Set by Cerberus, never from a claim; policy treats
 	// automation acting for an agent as that agent (B2).
@@ -146,8 +152,12 @@ func PipelinePrincipal(ctx context.Context, id string) Principal {
 	if caller, ok := PrincipalFrom(ctx); ok {
 		p.OnBehalfOf = fmt.Sprintf("%s via %s", caller.Kind, caller.Via)
 		p.ActingFor = caller.Kind
+		p.OnBehalfOfSubject = caller.Subject
 		if caller.Kind == PrincipalAutomation {
 			p.ActingFor = caller.ActingFor
+			if p.OnBehalfOfSubject == "" {
+				p.OnBehalfOfSubject = caller.OnBehalfOfSubject
+			}
 		}
 		if caller.Client != "" {
 			p.OnBehalfOf += " (" + caller.Client + ")"

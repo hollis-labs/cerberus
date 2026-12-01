@@ -170,7 +170,9 @@ cerberus policy report --scope principal=agent,env=prod            # ...within o
     confirmation on your terminal, or out of band with a passkey. It also
     says whether that channel is ready. Out of band needs the daemon and an
     enrolled passkey outside a cool-down. An agent's terminal approval needs
-    the daemon to hold it. A rule asking for two approvers can't be met yet.
+    the daemon to hold it. A rule asking for two or more approvers is met
+    out of band, and stays pending until that many distinct principals
+    holding `cerberus.approve` approve it.
     The report flags every decision that enforcing now would refuse with no
     way to approve.
   - `--scope` narrows the report to what one enforcement scope would cover,

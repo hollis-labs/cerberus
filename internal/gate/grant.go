@@ -134,7 +134,10 @@ type sealInputV1 struct {
 }
 
 // sealInputV2 is what a version 2 (grant) seal's HMAC covers: version 1's fields, the decider's
-// identity and the scope the decision was made under.
+// identity and the scope the decision was made under, and, on an approval that asks for more
+// than one approver, how many it asks for (omitted for one, so a seal made before multi-approver
+// was enforced verifies unchanged). Each approver's decision is sealed on its own; covering N
+// means an edit that lowers it, so fewer approves would do, breaks every seal on the approval.
 type sealInputV2 struct {
 	V          int    `json:"v"`
 	ApprovalID string `json:"approval_id"`
@@ -145,6 +148,7 @@ type sealInputV2 struct {
 	Decider    string `json:"decider"`
 	Scope      string `json:"scope"`
 	At         int64  `json:"at"`
+	Approvers  int    `json:"approvers,omitempty"`
 }
 
 // GrantVerifier is the broker's approval.PresenceVerifier. An out-of-band decision verifies
@@ -198,7 +202,15 @@ func (v GrantVerifier) macV1(a approval.Approval, approve bool, marker string, a
 
 func (v GrantVerifier) macV2(a approval.Approval, d approval.Decision, scope string, at int64) string {
 	return v.Key.Digest(sealInputV2{V: 2, ApprovalID: a.ID, ArgsDigest: a.ArgsDigest, PlanHash: a.PlanHash, Approve: d.Approve,
-		Marker: d.KeyFingerprint, Decider: identityOf(d.By), Scope: scope, At: at})
+		Marker: d.KeyFingerprint, Decider: identityOf(d.By), Scope: scope, At: at, Approvers: sealedApprovers(a)})
+}
+
+// sealedApprovers is the approver count a seal covers: N above one, else nothing.
+func sealedApprovers(a approval.Approval) int {
+	if a.Approvers > 1 {
+		return a.Approvers
+	}
+	return 0
 }
 
 // Verify implements approval.PresenceVerifier.
@@ -255,7 +267,10 @@ func (v GrantVerifier) checkSeal(a approval.Approval, d approval.Decision) error
 	return nil
 }
 
-// ApprovalsReport is what VerifyApprovals found among the out-of-band approves in a store.
+// ApprovalsReport is what VerifyApprovals found among the out-of-band approves in a store. Each
+// entry is one approving decision: an approval's id, or, on an approval that asks for more than
+// one approver, its id and the decision's place among its approves ("apr_x#2"), every one
+// checked on its own.
 type ApprovalsReport struct {
 	// Verified are sealed approves (grant or owner-session) whose seal verifies.
 	Verified []string
@@ -289,17 +304,23 @@ func VerifyApprovals(dir string, key Keyer) (ApprovalsReport, error) {
 	r := ApprovalsReport{Problems: append([]string(nil), store.Problems...)}
 	v := GrantVerifier{Key: key}
 	for _, a := range store.List() {
-		d := a.Decision
-		if d == nil || !d.Approve || a.Channel != approval.ChannelOutOfBand {
+		if a.Channel != approval.ChannelOutOfBand {
 			continue
 		}
-		switch {
-		case !SealedProof(d.KeyFingerprint):
-			r.Legacy = append(r.Legacy, a.ID)
-		case v.checkSeal(a, *d) != nil:
-			r.Failed = append(r.Failed, a.ID)
-		default:
-			r.Verified = append(r.Verified, a.ID)
+		approves := a.Approves()
+		for i, d := range approves {
+			entry := a.ID
+			if a.Approvers > 1 {
+				entry = fmt.Sprintf("%s#%d", a.ID, i+1)
+			}
+			switch {
+			case !SealedProof(d.KeyFingerprint):
+				r.Legacy = append(r.Legacy, entry)
+			case v.checkSeal(a, d) != nil:
+				r.Failed = append(r.Failed, entry)
+			default:
+				r.Verified = append(r.Verified, entry)
+			}
 		}
 	}
 	return r, nil

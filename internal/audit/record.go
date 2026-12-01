@@ -45,6 +45,10 @@ const (
 	KindApprovalExpired   = "approval_expired"
 	KindApprovalConsumed  = "approval_consumed"
 	KindApprovalRevoked   = "approval_revoked"
+	// KindApprovalApproveRecorded is one approve, short of the last, on an
+	// approval that asks for more than one approver: the approval stays
+	// pending, and its Approval carries how many have approved of how many.
+	KindApprovalApproveRecorded = "approval_approve_recorded"
 	// Grants (P3-5): a session or window approval given, used by a call,
 	// and withdrawn.
 	KindGrantCreated = "grant_created"
@@ -108,6 +112,11 @@ type Principal struct {
 	AuthMethod string   `json:"auth_method,omitempty"`
 	TokenID    string   `json:"token_id,omitempty"`
 	Scopes     []string `json:"scopes,omitempty"`
+	// OnBehalfOfSubject is, for automation acting for a caller (a pipeline
+	// run), that caller's identity (its Subject): what the self-approval
+	// setting compares, so the run's approval is not approved by whoever
+	// started it when self-approval is off.
+	OnBehalfOfSubject string `json:"on_behalf_of_subject,omitempty"`
 }
 
 // PrincipalAutomation is the kind of a principal that is Cerberus itself.
@@ -335,6 +344,11 @@ type ApprovalRef struct {
 	// DecidedSameSurface is an out-of-band approve made, with a passkey, on
 	// the surface the request came through (I5, 2026-09-30).
 	DecidedSameSurface bool `json:"decided_same_surface,omitempty"`
+	// Approvers and Approved are, on an approval asking for more than one
+	// approver, how many distinct approvers it asks for and how many have
+	// approved so far.
+	Approvers int `json:"approvers,omitempty"`
+	Approved  int `json:"approved,omitempty"`
 	// Uses is a grant's count of uses, with this one.
 	Uses int `json:"uses,omitempty"`
 	// GrantOnProtectedTarget marks the use of a session or window grant on
