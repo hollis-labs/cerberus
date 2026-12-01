@@ -218,7 +218,8 @@ d6_identity() {
   NEWC identity key create --name hadron --scope cerberus.read --out "$RB/hadron.key"
   stat -c '%a %U %n' "$LIVE_HOME/.config/cerberus/cli.key" "$LIVE_HOME/.config/cerberus/mcp.key" "$RB"/tachyon.key "$RB"/sysop.key "$RB"/hadron.key | tee "$RB/d6-keys.txt"
   check "D6: every key file is 600 and the operator's" test "$(grep -c '^600 operator ' "$RB/d6-keys.txt")" = 5
-  check "D6: no key carries cerberus.approve" fails NEWC identity key create --name bad --scope cerberus.approve --out "$RB/bad.key"
+  # Authority is grants (plan rev 12): the operator may grant cerberus.approve to a key.
+  check "D6: a key can be granted cerberus.approve" NEWC identity key create --name "approver-$RANDOM" --scope cerberus.approve --out "$RB/approver.key"
 }
 
 d7_handover() {

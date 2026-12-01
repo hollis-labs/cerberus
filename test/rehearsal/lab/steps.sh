@@ -471,7 +471,7 @@ steps_inner() {
   step steps s3-migrate "step 3: migrate-from three times (counts, digests, chains, timing)" s3_migrate
   [ -f "$SW/data-1/migration/report.json" ] || { rec steps s4-s7 fail "skipped: migrate-from run 1 left no data dir"; return 1; }
   step steps s4-observe "step 4: new in observe mode on the copy: same resources and pause set, nothing changed" s4_observe
-  step steps s5-approval "step 5: owner-session approval; refused for a key and for local trust" s5_approval
+  step steps s5-approval "step 5: a key granted cerberus.approve approves; keys without it and no credential are refused; MCP serves the decide tool" s5_approval
   step steps s6-export "step 6: export-legacy onto copy 2, then OLD's audit verify" s6_export
   step steps s7-standby "step 7: OLD's slice 0 standby on copy 3 (entry, verbs, exit; absent-resource flag)" s7_standby
 }
