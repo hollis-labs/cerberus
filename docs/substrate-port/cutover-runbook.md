@@ -404,12 +404,14 @@ real owner is created at D6, on the migrated data directory.
 ```sh
 curl -fsS -H "Authorization: Bearer $(cat $RB/shadow-read.key)" $API/api/resources > $RB/c3-new-resources.json
 $LEGACY resource list -o json > $RB/c3-old-resources.json
-diff <(jq -S 'map({id,status})' $RB/c3-old-resources.json) <(jq -S 'map({id,status})' $RB/c3-new-resources.json)
+diff <(jq -S '[.[] | select(.mode != "dev_session") | {id,status}] | sort_by(.id)' $RB/c3-old-resources.json) <(jq -S '[.[] | select(.mode != "dev_session") | {id,status}] | sort_by(.id)' $RB/c3-new-resources.json)
 lsof -p "$(systemctl --user show -p MainPID --value $SHADOW_UNIT)" | grep -E '\.cerberus|cerberus/workspaces' | grep -v -E '/apps/cerberus/cerberus-substrate/logs/std(out|err)\.log$'
 ps --ppid "$(systemctl --user show -p MainPID --value $SHADOW_UNIT)" -o pid,cmd
 ```
 
-- **Expect:** no difference in ids and statuses; new holds no file under `~/.cerberus` or old's database open for
+- **Expect:** no difference in ids and statuses, dev sessions excepted: new never reads old's `pids/` (plan 3), so a
+  dev session old is running reads `stopped` under new until D7 starts it there (the lab's C3 compares the same way;
+  found at the first live C3, 2026-12-01); new holds no file under `~/.cerberus` or old's database open for
   writing (`lsof` mode `r` only). The unit's own `stdout.log` and `stderr.log` (C2), which systemd opened for append as
   fds 1 and 2, are filtered out: they are new's output, not old's state; no child process of new; A4's parity holds (new renders workload units under `cerberus.unit_path`, set at
   D5c; in observe mode it renders none); observe mode reports no resource as
