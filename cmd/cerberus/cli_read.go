@@ -291,8 +291,8 @@ func statusSections(ctx context.Context, c *apiClient) []statusSection {
 		{"plugins", pluginsLine(ctx, c)},
 		{"audit", "unavailable (slice 6)"},
 		{"web", "unavailable (slice 11)"},
-		{"passkeys", "not used: approvals come from the owner's console session (decision 0.1)"},
-		{"presence", "not used: no passkey enrollment (decision 0.1)"},
+		{"passkeys", "not used: an approval is decided by any principal holding cerberus.approve"},
+		{"presence", "not used: no passkey enrollment"},
 		{"enforce", "unavailable (slice 6)"},
 		{"grants", "unavailable (slice 6)"},
 	}

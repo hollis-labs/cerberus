@@ -20,9 +20,9 @@ import (
 // The pipeline verbs on the CLI: main's `pipeline list|show|plan|run` (cmd_pipeline.go), with
 // main's flags and output, over slice 8b's GET /api/pipelines, GET /api/pipelines/{id} and POST
 // /api/pipelines/{id}/run with the CLI's key. A run needs cerberus.operate and passes the gate;
-// a policy approval is the owner's on the console (approval_pending, then --approval <id>).
-// Main's terminal confirm (tty_confirm) and --break-glass need a person at the CLI, which no
-// API key is (decision 0.1), so they are not carried, as for the resource verbs.
+// a policy approval is decided by a holder of cerberus.approve (approval_pending, then
+// --approval <id>). Main's terminal confirm (tty_confirm) and --break-glass are not carried, as
+// for the resource verbs: the routes serve no form for them.
 
 // pipelineClient is what the pipeline verbs ask the serving Cerberus.
 type pipelineClient interface {

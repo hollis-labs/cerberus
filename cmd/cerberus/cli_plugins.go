@@ -20,13 +20,12 @@ import (
 // over the serving Cerberus's /api/plugins/connectors routes with the CLI's key.
 //
 // The old build reviewed in-process and took the typed plugin id on the operator's terminal.
-// Accepting is now the owner's (the lead's ruling (a) on decision 0.1): on the console, or from
-// here naming an approval the owner decided there. This CLI calls with an API key, so it shows
-// the review, and asking is still the old interactive act (a terminal and the typed plugin id);
-// the server answers 409 approval_pending naming an out-of-band approval bound to that review,
-// the owner approves it on the console, signed in, and the same command with --approval <id>
-// accepts it, with no terminal needed. --yes (the old permissive-posture shortcut) is gone: no
-// path skips the owner.
+// Accepting needs cerberus.approve or an approval decided by a holder of it (grant-based
+// authority). This CLI shows the review, and asking is still the old interactive act (a terminal
+// and the typed plugin id); a key holding cerberus.approve accepts directly, otherwise the server
+// answers 409 approval_pending naming an out-of-band approval bound to that review, a holder of
+// cerberus.approve approves it, and the same command with --approval <id> accepts it, with no
+// terminal needed. --yes (the old permissive-posture shortcut) is gone: no path skips that.
 
 // pluginCommands are `connectors plugin managed install|review` and, from cli_admin.go, the
 // managed plugin lifecycle and `connectors exec|plan`, against the server client returns.
@@ -35,12 +34,14 @@ func pluginCommands(client func() (*apiClient, error), isTerminal func() bool) [
 	var approvalID, reviewApproval string
 	install := &cobra.Command{
 		Use:   "install <plugin-dir>",
-		Short: "Review a plugin and install it into the plugin store (the owner accepts)",
+		Short: "Review a plugin and install it into the plugin store (accepting needs cerberus.approve)",
 		Long: `Review a plugin directory and install it. It prints what the plugin declares it
-can do and where the declaration has gaps. Accepting is the owner's: on the
-console, typing the plugin id; or here. Here, the first run (on a terminal, typing
-the plugin id) asks for the owner's approval of this review; the owner approves
-it on the console, signed in, and install <dir> --approval <id> installs it.
+can do and where the declaration has gaps. Accepting needs cerberus.approve,
+or an approval decided by a holder of it: on the console, typing the plugin id;
+or here. Here, the first run (on a terminal, typing the plugin id) accepts it if
+the key holds cerberus.approve, and otherwise asks for an approval of this
+review; a holder of cerberus.approve approves it ('cerberus approvals approve
+<id>', or on the console), and install <dir> --approval <id> installs it.
 
 The reviewed bundle is copied into the adopted root's plugins/<id>/<digest>/ and
 runs from there, so rebuilding the source directory changes nothing that runs
@@ -60,23 +61,23 @@ plugin that changed (plugin_changed); 'review <id>' accepts the change.`,
 		},
 	}
 	install.Flags().BoolVar(&dev, "dev", false, "development install: destructive operations are refused (requires a devmode build)")
-	install.Flags().StringVar(&approvalID, "approval", "", "the approval the owner decided on the console that accepts this review")
+	install.Flags().StringVar(&approvalID, "approval", "", "the approval, decided by a holder of cerberus.approve, that accepts this review")
 
 	review := &cobra.Command{
 		Use:   "review <plugin-id>",
-		Short: "Review an installed plugin again: one installed before reviews existed, or a changed bundle (the owner accepts)",
+		Short: "Review an installed plugin again: one installed before reviews existed, or a changed bundle (accepting needs cerberus.approve)",
 		Long: `Review an installed plugin. A plugin installed before install review existed
 keeps loading, reported as review_pending, until this is run once for it: the
 review is the same one install shows, and accepting it copies the plugin into
 the plugin store. A plugin whose bundle no longer matches its accepted review is
-shown as a diff, and accepting it accepts the change. Accepting is the owner's,
-as for install: on the console, or here with --approval <id>.`,
+shown as a diff, and accepting it accepts the change. Accepting needs
+cerberus.approve, as for install: on the console, or here.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runPluginReview(cmd, client, isTerminal, "/plugins/connectors/"+url.PathEscape(args[0])+"/review", admin.ReviewRequest{}, reviewApproval)
 		},
 	}
-	review.Flags().StringVar(&reviewApproval, "approval", "", "the approval the owner decided on the console that accepts this review")
+	review.Flags().StringVar(&reviewApproval, "approval", "", "the approval, decided by a holder of cerberus.approve, that accepts this review")
 
 	managed := &cobra.Command{Use: "managed", Short: "The managed plugins of the serving Cerberus"}
 	managed.AddCommand(install, review)
@@ -91,9 +92,9 @@ as for install: on the console, or here with --approval <id>.`,
 }
 
 // errPluginReviewNotInteractive is asking without a terminal.
-var errPluginReviewNotInteractive = errors.New("a plugin install or review is accepted by the owner: asking for that is done from an interactive terminal, where it shows what the plugin can do and asks you to type its id, or on the console; with an approval the owner decided on the console, run it with --approval <id>")
+var errPluginReviewNotInteractive = errors.New("accepting a plugin install or review needs cerberus.approve or an approval decided by a holder of it: asking for that is done from an interactive terminal, where it shows what the plugin can do and asks you to type its id, or on the console; with an approval already decided, run it with --approval <id>")
 
-// runPluginReview shows the review (the route's plan form), then asks for the owner's approval
+// runPluginReview shows the review (the route's plan form), then asks for the approval
 // or, with --approval, accepts the review under it.
 func runPluginReview(cmd *cobra.Command, client func() (*apiClient, error), isTerminal func() bool, path string, req admin.ReviewRequest, approvalID string) error {
 	if approvalID == "" && !isTerminal() {
@@ -146,11 +147,13 @@ func runPluginReview(cmd *cobra.Command, client func() (*apiClient, error), isTe
 }
 
 // pluginOwnerHint adds, to the server's 428 refusal of an accept from this CLI's key, the two
-// ways the owner does it.
+// ways to meet cerberus.approve.
 func pluginOwnerHint(err error, cl *apiClient) error {
 	var refused *apiError
 	if errors.As(err, &refused) && refused.Status == http.StatusPreconditionRequired && refused.Code == string(gate.CodeApprovalRequired) {
-		return fmt.Errorf("%w\na plugin review is accepted by the owner: on the console, signed in, typing the plugin id; or from this CLI (the API key in %s) with --approval <id> once the owner has approved that request on the console (run it without --approval to ask)", err, cl.keyFile)
+		return fmt.Errorf("%w\naccepting a plugin review needs cerberus.approve or an approval decided by a holder of it: on the console, signed in as a user holding it, typing the plugin id; "+
+			"or from this CLI (the API key in %s) with --approval <id> once a holder of cerberus.approve has approved that request "+
+			"(`cerberus approvals approve <id>`, or on the console; run it without --approval to ask)", err, cl.keyFile)
 	}
 	return err
 }

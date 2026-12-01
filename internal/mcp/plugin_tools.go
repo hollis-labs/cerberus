@@ -155,7 +155,7 @@ func pluginTool(app *module.App, b Backend, connectorID string, op contract.Oper
 	}
 	// main's withApprovalArg: anything but a read can need an approval.
 	if op.Effect != contract.EffectRead {
-		props[argApprovalID] = map[string]any{"type": "string", "description": "The approval id from an approval_pending answer, once your operator has approved it. Retry with exactly the same arguments; anything different is plan_stale."}
+		props[argApprovalID] = map[string]any{"type": "string", "description": "The approval id from an approval_pending answer, once it is approved (by any principal holding cerberus.approve). Retry with exactly the same arguments; anything different is plan_stale."}
 	}
 
 	description := op.Description
@@ -192,9 +192,11 @@ func pluginTool(app *module.App, b Backend, connectorID string, op contract.Oper
 	}, nil
 }
 
-// ReservedToolNames is the set of names the catalog's tools occupy, plus PluginToolScope.
+// ReservedToolNames is the set of names the catalog's tools and the Additions occupy, plus
+// PluginToolScope.
 func ReservedToolNames() map[string]bool {
 	defs, _ := Catalog()
+	defs = append(defs, Additions()...)
 	names := make(map[string]bool, len(defs)+1)
 	for _, d := range defs {
 		names[d.Name] = true

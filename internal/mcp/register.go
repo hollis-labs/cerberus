@@ -11,10 +11,11 @@ import (
 	smcp "github.com/hollis-labs/substrate/modules/mcp"
 )
 
-// Register adds every tool of the old catalog to the app's MCP server, each with the scope it
-// needs in the app's scope table and a per-call Authorize, so a principal without the scope is
-// refused before the tool runs (over HTTP and over stdio alike; approve is no tool's scope).
-// Tools without a backend in this build answer that they are not available, naming the slice.
+// Register adds every tool of the old catalog, then the reviewed Additions, to the app's MCP
+// server, each with the scope it needs in the app's scope table and a per-call Authorize, so a
+// principal without the scope is refused before the tool runs (over HTTP and over stdio alike;
+// cerberus_approval_decide needs cerberus.approve, and its refusal says so). Tools without a
+// backend in this build answer that they are not available, naming the slice.
 func Register(app *module.App, b Backend) error {
 	srv := smcp.Server(app)
 	if srv == nil {
@@ -24,6 +25,7 @@ func Register(app *module.App, b Backend) error {
 	if err != nil {
 		return err
 	}
+	defs = append(defs, Additions()...)
 	srv.SDKServer().AddReceivingMiddleware(captureClient)
 	table := auth.ScopeTable(app)
 	if table != nil {
@@ -45,6 +47,9 @@ func Register(app *module.App, b Backend) error {
 			ReadOnlyHint: d.ReadOnlyHint, DestructiveHint: d.DestructiveHint, IdempotentHint: d.IdempotentHint, OpenWorldHint: d.OpenWorldHint,
 			Handler: withRequestScope(func(ctx context.Context, args map[string]any) (any, error) {
 				if err := smcp.Authorize(ctx, app, name); err != nil {
+					if name == ApprovalDecideTool {
+						return nil, decideRefusal(err, str(args, "approval_id"))
+					}
 					return nil, err
 				}
 				return run(ctx, b, args)

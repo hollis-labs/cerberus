@@ -18,7 +18,7 @@ import (
 )
 
 // `cerberus mcp` under a read-only, empty HOME: it answers initialize and lists main's 73 tools
-// without creating anything (no data directory, database, signing key or loop); with no serving
+// and the reviewed addition cerberus_approval_decide without creating anything (no data directory, database, signing key or loop); with no serving
 // Cerberus a tool call fails naming the address it tried, and nothing runs in-process.
 func TestMCPStdioCreatesNothingAndForwardsToServe(t *testing.T) {
 	ro := t.TempDir()
@@ -78,8 +78,8 @@ func TestMCPStdioCreatesNothingAndForwardsToServe(t *testing.T) {
 	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	tools, _ := answer(2)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 73 {
-		t.Fatalf("tools/list: %d tools, want 73", len(tools))
+	if len(tools) != 74 {
+		t.Fatalf("tools/list: %d tools, want main's 73 and cerberus_approval_decide", len(tools))
 	}
 	send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cerberus_resource_list","arguments":{}}}`)
 	res, _ := answer(3)["result"].(map[string]any)

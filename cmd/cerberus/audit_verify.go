@@ -16,9 +16,10 @@ import (
 )
 
 // auditCmd is `cerberus audit`: verify, the old build's check of the audit chain (contiguous,
-// hash-linked, its anchored head present), plus the owner-session seals on the approvals store
-// (decision 0.1, @archie's ruling (b)), where a sealed decision that does not verify fails it
-// and a decision from before the cutover is listed as legacy; and tail and query, the old reads
+// hash-linked, its anchored head present), plus the seals on the approvals store's decisions
+// (the owner-session seals, and the grant seals of decisions by any principal holding
+// cerberus.approve, as gate.VerifyApprovals classifies them), where a sealed decision that does
+// not verify fails it and a decision from before the cutover is listed as legacy; and tail and query, the old reads
 // (cli_audit.go). Its -o is old's, for tail and query.
 func auditCmd() *cobra.Command {
 	var output string
@@ -30,7 +31,7 @@ func auditCmd() *cobra.Command {
 	}), &output)...)
 	group.AddCommand(&cobra.Command{
 		Use:   "verify",
-		Short: "Verify the audit chain and the approvals' owner-session seals",
+		Short: "Verify the audit chain and the seals on the approvals' decisions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dirs, err := datadir.Resolve(os.Getenv)

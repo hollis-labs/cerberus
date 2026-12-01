@@ -25,8 +25,9 @@ import (
 // The admin lane's verbs on the CLI, over the serving Cerberus's admin routes with the CLI's key:
 // `secrets set` (old cmd_secrets.go), `connectors exec|plan` (old cmd_connectors_exec.go) and
 // `connectors plugin managed list|load|unload|uninstall|health` (old cmd_connectors_plugin.go),
-// with the old flags and output. Every write is gated: an approval policy asks for is the
-// owner's on the console, and the same command with --approval <id> runs it once approved.
+// with the old flags and output. Every write is gated: an approval policy asks for is decided
+// by a holder of cerberus.approve, and the same command with --approval <id> runs it once
+// approved.
 
 // errSecretsNotInteractive is old's refusal off a terminal.
 var errSecretsNotInteractive = errors.New("a secret is stored only from an interactive terminal, where you paste it and it is not shown; run this in your terminal, not from a script or an agent")
@@ -99,10 +100,13 @@ out of your shell history and the process list. It runs only on an interactive
 terminal. The serving Cerberus writes it, as an admin write through its gate,
 recorded in the audit log as secrets.set by name, never by value.
 
-Setting a secret is the owner's. The owner sets it on the console, signed in; or
-from this CLI: the first run asks for the owner's approval and prints its id;
-the owner approves it on the console; then run this again with --approval <id>
-and paste the same value (the approval is for that value only).`,
+Setting a secret needs cerberus.approve, or an approval decided by a holder of
+it: on the console, signed in as a user holding it; or from this CLI. A key
+holding cerberus.approve stores it directly; otherwise the first run asks for
+the approval and prints its id, a holder of cerberus.approve approves it
+('cerberus approvals approve <id>', or on the console), and you run this again
+with --approval <id> and paste the same value (the approval is for that value
+only).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isTerminal() {
@@ -147,14 +151,14 @@ and paste the same value (the approval is for that value only).`,
 				return perr
 			}
 			if err != nil {
-				return ownerOnlyHint(err, cl, "a secret is stored")
+				return approveGrantHint(err, cl, "storing a secret")
 			}
 			_, _ = fmt.Fprintf(out, "Stored %s/%s (%d characters) in the OS credential store.\n", service, key, len(value))
 			_, _ = fmt.Fprintf(out, "A plugin reads its credentials when it loads. If %s is loaded, run `cerberus connectors plugin managed unload %s`, then `cerberus connectors plugin managed load %s`.\n", service, service, service)
 			return nil
 		},
 	}
-	set.Flags().StringVar(&approvalID, "approval", "", "store under this approval, once the owner has approved it on the console (paste the same value)")
+	set.Flags().StringVar(&approvalID, "approval", "", "store under this approval, once a holder of cerberus.approve has approved it (paste the same value)")
 	secrets := &cobra.Command{Use: "secrets", Short: "Store credentials in the OS credential store"}
 	secrets.AddCommand(set)
 	return secrets
@@ -224,7 +228,7 @@ func managedPluginCommands(client func() (*apiClient, error)) []*cobra.Command {
 				return printJSON(cmd.OutOrStdout(), st)
 			},
 		}
-		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once the owner has approved it on the console")
+		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once a holder of cerberus.approve has approved it")
 		cmds = append(cmds, c)
 	}
 	return cmds
@@ -264,8 +268,9 @@ Arguments are typed from the operation's input schema:
                                      any JSON value
   --input args.json                  a JSON object of arguments, or - for stdin
 
-Where policy asks for an approval, the owner approves it on the console; then
-run this again with --approval <id> and the same arguments.`,
+Where policy asks for an approval, a holder of cerberus.approve approves it
+('cerberus approvals approve <id>', or on the console); then run this again with
+--approval <id> and the same arguments.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runConnectorExec(cmd, client, args[0], args[1], execFlags)
