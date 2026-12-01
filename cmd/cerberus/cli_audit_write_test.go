@@ -151,7 +151,10 @@ func policyFixture(t *testing.T, dir string) {
 // client as *as.
 func chainServer(t *testing.T, dir string) (*brakeServer, *gate.Broker) {
 	t.Helper()
-	sink, err := audit.OpenFileSink(dir)
+	// The server files its own records on the fixture's timeline (the fixture's months end in
+	// 2026-11), not by the wall clock: otherwise a run after that month opens a new month file
+	// and the file counts the tests assert change with the date.
+	sink, err := audit.OpenFileSinkClock(dir, func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) })
 	if err != nil {
 		t.Fatal(err)
 	}
