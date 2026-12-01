@@ -30,8 +30,8 @@ import (
 // key: PATCH and DELETE /api/hosts/{name}, POST /api/hosts/{name}/inventory, GET
 // /api/hosts/{name}/history, POST /api/hosts/capacity, POST /api/hosts/{name}/actions/{verb}[/plan],
 // and /api/components…. The writes need cerberus.admin and pass the gate; in observe mode the
-// server answers 409 observe_mode. A policy approval is the owner's on the console: the first
-// write is answered approval_pending, and the same command with --approval-id <id> runs it.
+// server answers 409 observe_mode. A policy approval is decided by a holder of cerberus.approve:
+// the first write is answered approval_pending, and the same command with --approval-id <id> runs it.
 
 // hostWriteFlags are shared by every write command (main's writeFlags).
 type hostWriteFlags struct {

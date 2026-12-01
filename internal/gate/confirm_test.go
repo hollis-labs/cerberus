@@ -13,7 +13,10 @@ import (
 	"github.com/hollis-labs/cerberus/internal/redact"
 )
 
-var confirmHuman = Principal{Kind: PrincipalHuman, Via: ViaCLI, Client: "cerberus-cli"}
+// confirmHuman confirms on the call: a person at the CLI holding cerberus.approve, which is
+// what lets anyone confirm their own call.
+var confirmHuman = Principal{Kind: PrincipalHuman, Via: ViaCLI, Client: "cerberus-cli", Subject: "user:u_cli", AuthMethod: "token",
+	Scopes: []string{"cerberus.operate", ApproveScope}}
 
 func callerAs(p Principal, surface CallerSurface) context.Context {
 	return BeginRequest(WithPrincipal(context.Background(), p), surface)
@@ -52,7 +55,7 @@ func TestConfirmOnTheCall(t *testing.T) {
 	sink := audit.NewMemory()
 	broker := enforcedBroker(t, sink)
 	svc, backend := dockerLane(t, sink)
-	ctx := callerAs(confirmHuman, SurfaceSocket)
+	ctx := as(confirmHuman)
 	_, err := svc.Execute(ctx, devStop())
 	var coded *Error
 	if !errors.As(err, &coded) || coded.Approval == nil || coded.Approval.Channel != approval.ChannelTTYConfirm {
@@ -96,16 +99,16 @@ func TestConfirmRefusals(t *testing.T) {
 		"an agent": {Principal{Kind: PrincipalAgent, Via: ViaCLI}, func(a laneArgs, _, hash string) laneArgs {
 			a.ConfirmedPlanHash = hash
 			return a
-		}, CodeApprovalRequired, "a person at their own terminal"},
-		"over MCP": {Principal{Kind: PrincipalHuman, Via: ViaMCPStdio}, func(a laneArgs, _, hash string) laneArgs {
+		}, CodeApprovalRequired, "needs " + ApproveScope},
+		"a person without approve": {Principal{Kind: PrincipalHuman, Via: ViaWeb, Session: "s", Subject: "user:u_member", Scopes: []string{"cerberus.operate"}}, func(a laneArgs, _, hash string) laneArgs {
 			a.ConfirmedPlanHash = hash
 			return a
-		}, CodeApprovalRequired, "a person at their own terminal"},
-		"web without a session": {Principal{Kind: PrincipalHuman, Via: ViaWeb}, func(a laneArgs, _, hash string) laneArgs {
+		}, CodeApprovalRequired, "needs " + ApproveScope},
+		"approve only claimed": {func() Principal { p := confirmHuman; p.SelfReported = true; return p }(), func(a laneArgs, _, hash string) laneArgs {
 			a.ConfirmedPlanHash = hash
 			return a
-		}, CodeApprovalRequired, "signed-in console session"},
-		"someone else's approval": {Principal{Kind: PrincipalHuman, Via: ViaCLI, Session: "other"}, func(a laneArgs, id, hash string) laneArgs {
+		}, CodeApprovalRequired, "needs " + ApproveScope},
+		"someone else's approval": {Principal{Kind: PrincipalHuman, Via: ViaCLI, Session: "other", Subject: "user:other", Scopes: []string{ApproveScope}}, func(a laneArgs, id, hash string) laneArgs {
 			a.ApprovalID, a.ConfirmedPlanHash = id, hash
 			return a
 		}, CodeApprovalRequired, "another caller"},
@@ -118,7 +121,7 @@ func TestConfirmRefusals(t *testing.T) {
 			svc, backend := dockerLane(t, sink)
 			asker := confirmHuman
 			asker.Session = "mine"
-			ctx := callerAs(asker, SurfaceSocket)
+			ctx := as(asker)
 			_, err := svc.Execute(ctx, devStop())
 			var coded *Error
 			if !errors.As(err, &coded) || coded.Approval == nil {
@@ -128,7 +131,7 @@ func TestConfirmRefusals(t *testing.T) {
 			if p.Session == "" && p.Kind == asker.Kind && p.Via == asker.Via {
 				p.Session = asker.Session
 			}
-			_, err = svc.Execute(callerAs(p, SurfaceSocket), c.args(devStop(), coded.Approval.ID, shownHash(ctx, t, svc, devStop())))
+			_, err = svc.Execute(as(p), c.args(devStop(), coded.Approval.ID, shownHash(ctx, t, svc, devStop())))
 			if connectorErrorCode(err) != c.code || !strings.Contains(err.Error(), c.says) {
 				t.Fatalf("err = %v", err)
 			}
@@ -151,7 +154,7 @@ func TestConfirmIsNotEnoughOutOfBand(t *testing.T) {
 	sink := audit.NewMemory()
 	enforcedBroker(t, sink)
 	svc, backend := dockerLane(t, sink)
-	ctx := callerAs(confirmHuman, SurfaceSocket)
+	ctx := as(confirmHuman)
 	unlabeled := laneArgs{Connector: "docker", Operation: "stop", Config: map[string]any{"container": "web"}, Acknowledged: true}
 	confirm := unlabeled
 	confirm.ConfirmedPlanHash = shownHash(ctx, t, svc, unlabeled)
@@ -205,7 +208,7 @@ func TestConfirmedPlanIsCheckedInShadow(t *testing.T) {
 	withPDP(t, constantPDP{decision: policy.Approve})
 	sink := audit.NewMemory()
 	svc, backend := dockerLane(t, sink)
-	ctx := callerAs(confirmHuman, SurfaceSocket)
+	ctx := as(confirmHuman)
 	args := devStop()
 	args.ConfirmedPlanHash = "sha256:not-what-you-saw"
 	if _, err := svc.Execute(ctx, args); connectorErrorCode(err) != CodePlanStale || backend.stopped != "" {
@@ -217,14 +220,16 @@ func TestConfirmedPlanIsCheckedInShadow(t *testing.T) {
 	}
 }
 
-// A signed-in console session confirms its own call like the CLI does.
+// A signed-in console session holding approve confirms its own call like the CLI does.
 func TestConsoleSessionConfirmsOnTheCall(t *testing.T) {
 	sink := audit.NewMemory()
 	broker := enforcedBroker(t, sink)
 	svc, backend := dockerLane(t, sink)
 	// As the console does: the request is marked web, then requireSession
 	// puts the signed-in session's principal on it.
-	ctx := WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), WebSessionPrincipal("sess-1"))
+	owner := ownerPrincipal()
+	owner.Session = "sess-1"
+	ctx := WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), owner)
 	_, err := svc.Execute(ctx, devStop())
 	var coded *Error
 	if !errors.As(err, &coded) || coded.Approval == nil || coded.Approval.Channel != approval.ChannelTTYConfirm {
@@ -251,7 +256,9 @@ func TestAConfirmationDoesNotMeetAnOutOfBandTarget(t *testing.T) {
 	withEnforcement(t, nil)
 	sink := audit.NewMemory()
 	svc, backend := dockerLane(t, sink)
-	ctx := WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), WebSessionPrincipal("sess-1"))
+	owner := ownerPrincipal()
+	owner.Session = "sess-1"
+	ctx := WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), owner)
 	unlabeled := func() laneArgs {
 		return laneArgs{Connector: "docker", Operation: "stop", Config: map[string]any{"container": "web"}, Acknowledged: true}
 	}
@@ -271,5 +278,38 @@ func TestAConfirmationDoesNotMeetAnOutOfBandTarget(t *testing.T) {
 	args.ConfirmedPlanHash = hash
 	if _, err = svc.Execute(ctx, args); !errors.As(err, &coded) || coded.Code != CodeApprovalPending || backend.stopped != "" {
 		t.Fatalf("a confirmation met an out-of-band approval: %v (stopped %q)", err, backend.stopped)
+	}
+}
+
+// Confirming on the call is open to any principal holding cerberus.approve,
+// whatever its kind: a key at the API confirms its own tty_confirm call. A key
+// without it does not. With self-approval off nobody confirms on the call,
+// since that approves the caller's own request.
+func TestAnApproveHolderConfirmsOnTheCall(t *testing.T) {
+	sink := audit.NewMemory()
+	broker := enforcedBroker(t, sink)
+	svc, backend := dockerLane(t, sink)
+	confirm := func(ctx context.Context) error {
+		t.Helper()
+		_, err := svc.Execute(ctx, devStop())
+		var coded *Error
+		if !errors.As(err, &coded) || coded.Approval == nil || coded.Approval.Channel != approval.ChannelTTYConfirm {
+			t.Fatalf("asking: %v", err)
+		}
+		args := devStop()
+		args.ApprovalID, args.ConfirmedPlanHash = coded.Approval.ID, shownHash(ctx, t, svc, devStop())
+		_, err = svc.Execute(ctx, args)
+		return err
+	}
+	if err := confirm(asKey("k_op", "cerberus.operate")); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), ApproveScope) || backend.stopped != "" {
+		t.Fatalf("a key without approve confirmed: %v", err)
+	}
+	if err := confirm(asKey("k_ap", "cerberus.operate", ApproveScope)); err != nil || backend.stopped != "web" {
+		t.Fatalf("a key holding approve confirming: %v", err)
+	}
+	backend.stopped = ""
+	broker.SetAllowSelfApproval(false)
+	if err := confirm(asKey("k_ap", "cerberus.operate", ApproveScope)); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), "allow_self_approval") || backend.stopped != "" {
+		t.Fatalf("confirming with self-approval off: %v", err)
 	}
 }

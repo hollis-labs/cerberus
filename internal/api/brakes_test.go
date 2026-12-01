@@ -111,13 +111,12 @@ func TestBrakeRoutesNeedTheirScopes(t *testing.T) {
 
 // Engaging is open to anyone holding admin, an agent included, as old's EngageLockdown was: an
 // API key engages, the lockdown is recorded as that key's brake_changed, engaging again is the
-// same lockdown, and a mutation under it is 423. Lifting is the owner's (the lead's ruling on
-// decision 0.1): the key's lift asks for an out-of-band approval (409 approval_pending naming
-// it under details), a pending approval lifts nothing, the key cannot approve it itself (403
-// user_required), and once the owner approves it on the console the key's retry naming it
-// lifts, recorded with the approval as its proof. Local trust (MCP stdio) is refused outright
-// (428, naming both owner paths) and asks for nothing.
-func TestAnAPIKeyEngagesALockdownAndLiftsItOnlyWithTheOwnersApproval(t *testing.T) {
+// same lockdown, and a mutation under it is 423. Lifting is an owner operation: the key, without
+// cerberus.approve, asks for an out-of-band approval (409 approval_pending naming it under
+// details), a pending approval lifts nothing, the key cannot approve it (403, it lacks the
+// scope), and once a principal holding approve approves it the key's retry naming it lifts,
+// recorded with the approval as its proof. Local trust (MCP stdio) asks like any caller.
+func TestAnAPIKeyEngagesALockdownAndLiftsItOnlyWithAnApproval(t *testing.T) {
 	g := brakedAPI(t, gatetest.Options{})
 	v := brakeView(t, func() (int, string) {
 		return g.call(t, apiKey, "POST", "/api/brakes/lockdown", `{"reason":"agent loop"}`)
@@ -140,13 +139,11 @@ func TestAnAPIKeyEngagesALockdownAndLiftsItOnlyWithTheOwnersApproval(t *testing.
 		t.Fatalf("GET /api/brakes: %+v", v.State)
 	}
 
+	// An MCP client without cerberus.approve asks like any caller: no surface is refused.
 	code, body = g.call(t, localTrust, "POST", "/api/brakes/lockdown/lift", `{}`)
-	wantCode(t, "local trust lifting", code, body, http.StatusPreconditionRequired, "approval_required")
-	if !strings.Contains(body, "on the console") || !strings.Contains(body, "--approval") {
-		t.Fatalf("the refusal does not name both owner paths: %s", body)
-	}
-	if len(g.w.Broker.List()) != 0 {
-		t.Fatal("an MCP client's lift asked the owner for an approval")
+	wantCode(t, "local trust lifting", code, body, http.StatusConflict, "approval_pending")
+	if !strings.Contains(body, ScopeApprove) || !strings.Contains(body, "--approval") || strings.Contains(body, "on the console,") {
+		t.Fatalf("the refusal does not name the approve scope and the retry: %s", body)
 	}
 
 	id := g.pendingID(t, apiKey, "POST", "/api/brakes/lockdown/lift", `{}`)
@@ -156,7 +153,7 @@ func TestAnAPIKeyEngagesALockdownAndLiftsItOnlyWithTheOwnersApproval(t *testing.
 	code, body = g.call(t, apiKey, "POST", "/api/brakes/lockdown/lift", `{"approval_id":"`+id+`"}`)
 	wantCode(t, "a key lifting on a pending approval", code, body, http.StatusConflict, "approval_pending")
 	code, body = g.call(t, apiKey, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
-	wantCode(t, "a key approving its own lift", code, body, http.StatusForbidden, "user_required")
+	wantCode(t, "a key without approve approving its own lift", code, body, http.StatusForbidden, "approver_refused")
 	if st, _ := g.w.Brakes.Load(); st.Lockdown == nil {
 		t.Fatal("the lockdown was lifted without the owner's approval")
 	}
@@ -164,7 +161,7 @@ func TestAnAPIKeyEngagesALockdownAndLiftsItOnlyWithTheOwnersApproval(t *testing.
 		t.Fatalf("the owner's approve: %d %s", code, body)
 	}
 	code, body = g.call(t, localTrust, "POST", "/api/brakes/lockdown/lift", `{"approval_id":"`+id+`"}`)
-	wantCode(t, "local trust naming the owner's approval", code, body, http.StatusPreconditionRequired, "approval_required")
+	wantCode(t, "local trust naming the key's approval", code, body, http.StatusPreconditionRequired, "approval_required")
 	code, body = g.call(t, otherKey, "POST", "/api/brakes/lockdown/lift", `{"approval_id":"`+id+`"}`)
 	wantCode(t, "another key naming the approval", code, body, http.StatusPreconditionRequired, "approval_required")
 	if v = brakeView(t, func() (int, string) {
@@ -182,36 +179,24 @@ func TestAnAPIKeyEngagesALockdownAndLiftsItOnlyWithTheOwnersApproval(t *testing.
 	}
 }
 
-// A lift is the owner's: the console session asks (409 approval_pending naming the
-// out-of-band approval under details), the owner approves it on the console, and the session's
-// retry naming it lifts. An API key cannot run under that approval, and the lift is recorded
-// with the approval as its proof. Lifting again is old's 409.
-func TestTheOwnerLiftsALockdownWithTheConsoleApproval(t *testing.T) {
+// A caller holding cerberus.approve (here the owner's console session, the owner role's "*")
+// lifts directly: the lift is recorded with its grant proof. Lifting again is old's 409.
+func TestTheOwnerLiftsALockdownDirectly(t *testing.T) {
 	g := brakedAPI(t, gatetest.Options{})
 	brakeView(t, func() (int, string) { return g.call(t, apiKey, "POST", "/api/brakes/lockdown", `{}`) })
-	id := g.pendingID(t, ownerSession, "POST", "/api/brakes/lockdown/lift", `{}`)
-	if a, ok := g.w.Broker.Get(id); !ok || a.Channel != "out_of_band" || a.Operation != "lift_lockdown" {
-		t.Fatalf("the lift approval: %+v", a)
-	}
-	code, body := g.call(t, ownerSession, "POST", "/api/brakes/lockdown/lift", `{"approval_id":"`+id+`"}`)
-	wantCode(t, "a lift before the approval is decided", code, body, http.StatusConflict, "approval_pending")
-	code, body = g.call(t, apiKey, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
-	wantCode(t, "a key approving the lift", code, body, http.StatusForbidden, "user_required")
-	if code, body = g.call(t, ownerSession, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`); code != 200 {
-		t.Fatalf("the owner's approve: %d %s", code, body)
-	}
-	code, body = g.call(t, apiKey, "POST", "/api/brakes/lockdown/lift", `{"approval_id":"`+id+`"}`)
-	wantCode(t, "a key lifting under the owner's approval", code, body, http.StatusPreconditionRequired, "approval_required")
 	if v := brakeView(t, func() (int, string) {
-		return g.call(t, ownerSession, "POST", "/api/brakes/lockdown/lift", `{"approval_id":"`+id+`"}`)
+		return g.call(t, ownerSession, "POST", "/api/brakes/lockdown/lift", `{}`)
 	}); v.State.Lockdown != nil {
 		t.Fatalf("still locked: %+v", v.State)
 	}
+	if len(g.w.Broker.List()) != 0 {
+		t.Fatal("a direct lift asked for an approval")
+	}
 	recs := brakeRecords(g.w, "lift_lockdown")
-	if len(recs) != 1 || recs[0].Note != "LOCKDOWN lifted (approval:"+id+")" || recs[0].Principal.Kind != "human" || recs[0].Principal.Via != "web" {
+	if len(recs) != 1 || recs[0].Note != "LOCKDOWN lifted ("+gate.GrantProof("user:u1")+")" || recs[0].Principal.Subject != "user:u1" || recs[0].Principal.Via != "web" {
 		t.Fatalf("brake_changed: %+v", recs)
 	}
-	code, body = g.call(t, ownerSession, "POST", "/api/brakes/lockdown/lift", `{"approval_id":"`+id+`"}`)
+	code, body := g.call(t, ownerSession, "POST", "/api/brakes/lockdown/lift", `{}`)
 	wantCode(t, "lifting again", code, body, http.StatusConflict, "not_engaged")
 	code, body = g.call(t, apiKey, "POST", "/api/resources/web/stop", `{"acknowledged":true}`)
 	if code == http.StatusLocked {
@@ -245,14 +230,14 @@ func TestAFreezeIsEngagedAndLiftedLikeALockdown(t *testing.T) {
 	wantCode(t, "a stop of the frozen resource", code, body, http.StatusLocked, "frozen")
 
 	code, body = g.call(t, localTrust, "POST", "/api/brakes/freeze/"+fid+"/lift", `{}`)
-	wantCode(t, "local trust lifting the freeze", code, body, http.StatusPreconditionRequired, "approval_required")
+	wantCode(t, "local trust lifting the freeze", code, body, http.StatusConflict, "approval_pending")
 	code, body = g.call(t, apiKey, "POST", "/api/brakes/freeze/frz_nope/lift", `{}`)
 	wantCode(t, "an unknown freeze", code, body, http.StatusConflict, "not_engaged")
 	id := g.pendingID(t, apiKey, "POST", "/api/brakes/freeze/"+fid+"/lift", `{}`)
 	code, body = g.call(t, apiKey, "POST", "/api/brakes/freeze/"+fid+"/lift", `{"approval_id":"`+id+`"}`)
 	wantCode(t, "a key lifting the freeze on a pending approval", code, body, http.StatusConflict, "approval_pending")
 	code, body = g.call(t, apiKey, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
-	wantCode(t, "a key approving its own lift", code, body, http.StatusForbidden, "user_required")
+	wantCode(t, "a key without approve approving its own lift", code, body, http.StatusForbidden, "approver_refused")
 	if code, body = g.call(t, ownerSession, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`); code != 200 {
 		t.Fatalf("the owner's approve: %d %s", code, body)
 	}
@@ -281,12 +266,12 @@ func breakerFile(t *testing.T) policy.PDP {
 
 // The circuit breaker suspends an API key (an agent, named by its principal id) after three real
 // denials: its next mutation is 423 session_suspended, another key is untouched, and the
-// suspension is listed. Local trust (MCP stdio) is refused a reset (428); the owner's console
-// session needs the typed phrase; a key's reset asks for the owner's approval, waits while it
-// is pending, cannot approve it itself, and goes through once the owner approves on the
-// console, and the key is no longer suspended. The trip and the reset are brake_changed
+// suspension is listed. Local trust (MCP stdio) without approve asks like any caller; the
+// owner's console session types the phrase as a confirmation; a key's reset asks for an
+// approval, waits while it is pending, cannot approve it (it lacks approve), and goes through
+// once a principal holding approve approves it, and the key is no longer suspended. The trip and the reset are brake_changed
 // records, as old wrote them.
-func TestTheBreakerSuspendsAnAPIKeyAndTheOwnerApprovesItsReset(t *testing.T) {
+func TestTheBreakerSuspendsAnAPIKeyAndAnApproverApprovesItsReset(t *testing.T) {
 	g := brakedAPI(t, gatetest.Options{Policy: breakerFile(t), Enforcement: enforceAll{}})
 	stop := func(p libauth.Principal) (int, string) {
 		return g.call(t, p, "POST", "/api/resources/web/stop", `{"acknowledged":true}`)
@@ -318,9 +303,9 @@ func TestTheBreakerSuspendsAnAPIKeyAndTheOwnerApprovesItsReset(t *testing.T) {
 		return g.call(t, p, "POST", "/api/brakes/suspensions/"+sid+"/reset", body)
 	}
 	code, body = reset(localTrust, `{"typed":"reset `+sid+`"}`)
-	wantCode(t, "local trust resetting", code, body, http.StatusPreconditionRequired, "approval_required")
-	if !strings.Contains(body, "on the console") || !strings.Contains(body, "--approval") {
-		t.Fatalf("the refusal does not name both owner paths: %s", body)
+	wantCode(t, "local trust resetting", code, body, http.StatusConflict, "approval_pending")
+	if !strings.Contains(body, ScopeApprove) || !strings.Contains(body, "--approval") {
+		t.Fatalf("the refusal does not name the approve scope and the retry: %s", body)
 	}
 	code, body = g.call(t, ownerSession, "POST", "/api/brakes/suspensions/"+sid+"/reset", `{"typed":"yes"}`)
 	wantCode(t, "the owner with the wrong phrase", code, body, http.StatusPreconditionRequired, "approval_required")
@@ -330,8 +315,8 @@ func TestTheBreakerSuspendsAnAPIKeyAndTheOwnerApprovesItsReset(t *testing.T) {
 	code, body = g.call(t, ownerSession, "POST", "/api/brakes/suspensions/sus_nope/reset", `{"typed":"reset sus_nope"}`)
 	wantCode(t, "an unknown suspension", code, body, http.StatusConflict, "not_engaged")
 
-	// A key (the phrase is no proof from a key) asks for the owner's approval; it resets
-	// nothing until the owner approves on the console.
+	// A key without approve (the phrase is no proof) asks for an approval; it resets nothing
+	// until a principal holding approve approves it.
 	id := g.pendingID(t, otherKey, "POST", "/api/brakes/suspensions/"+sid+"/reset", `{"typed":"reset `+sid+`"}`)
 	if a, ok := g.w.Broker.Get(id); !ok || a.Channel != "out_of_band" || a.Operation != "reset_suspension" {
 		t.Fatalf("the reset approval: %+v", a)
@@ -339,7 +324,7 @@ func TestTheBreakerSuspendsAnAPIKeyAndTheOwnerApprovesItsReset(t *testing.T) {
 	code, body = reset(otherKey, `{"approval_id":"`+id+`"}`)
 	wantCode(t, "a key resetting on a pending approval", code, body, http.StatusConflict, "approval_pending")
 	code, body = g.call(t, otherKey, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`)
-	wantCode(t, "a key approving its own reset", code, body, http.StatusForbidden, "user_required")
+	wantCode(t, "a key without approve approving its own reset", code, body, http.StatusForbidden, "approver_refused")
 	if st, _ := g.w.Brakes.Load(); len(st.Suspensions) != 1 {
 		t.Fatal("a refused reset reset the suspension")
 	}

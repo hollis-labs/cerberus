@@ -372,8 +372,9 @@ func (m *migration) approvals(digester audit.Digester) error {
 	if err != nil {
 		return err
 	}
-	// The owner-session seals are checked on the copy only, after it was hashed: VerifyApprovals
-	// opens the store, which may write. The copy must hash the same afterwards.
+	// The decision seals (grant and owner-session) are checked on the copy only, after it was
+	// hashed: VerifyApprovals opens the store, which may write. The copy must hash the same
+	// afterwards.
 	report, err := gate.VerifyApprovals(dstDir, digester)
 	if err != nil {
 		return fmt.Errorf("approvals: verify the copy: %w", err)

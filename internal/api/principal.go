@@ -94,10 +94,22 @@ func stampMCPStdio(next http.Handler) http.Handler {
 	})
 }
 
+// Auth methods a gate principal records (gate.Principal.AuthMethod): how the HTTP layer
+// authenticated the caller. None is gate.AuthOAuth, which names a third-party bearer token the
+// gate's own oauth scope check applies to.
+const (
+	AuthSession = "session" // a signed-in console session
+	AuthAPIKey  = "api_key" // an API key itself
+	AuthToken   = "token"   // a token minted at /api/token, from a session or a key
+	AuthLocal   = "local"   // local trust (MCP stdio)
+	AuthOff     = "off"     // the auth module's off-mode operator, unverified
+)
+
 // GatePrincipal maps the caller the auth guard established onto the operation gate's
-// principal, and the surface its request entered through. The gate's principal is a label for
-// default policy, never approval; approving is decided by IsConsolePerson and the owner
-// session, not by this label.
+// principal, and the surface its request entered through. The kind, channel and client are a
+// label for default policy; authority is the caller's scopes, which the principal carries with
+// its identity (Subject: the user id or key id, "user:<id>", "key:<id>"), its token id and how
+// it authenticated, for every caller.
 //
 //	console person (IsConsolePerson)   human via web, session = console session id    SurfaceWeb
 //	local trust (MCP stdio)            agent via mcp_stdio, client = session = its id SurfaceSocket
@@ -112,24 +124,51 @@ func stampMCPStdio(next http.Handler) http.Handler {
 //	no principal                       agent via unknown, self-reported               SurfaceSocket
 //
 // A token minted from the owner's session is an agent: it is a bearer credential any process
-// holding it can send, which is why it cannot approve either. The principal id is the caller's
-// session as well as its client: approval.SameRequester compares kind, channel and session, so
-// an approval or grant one key asked for is not usable by another key (the old build told
-// mcp-http callers apart by their verified token subject; these principals carry no subject
-// the gate's oauth scope check would then apply to). A token minted from a key names the key,
-// so it is that key's caller, across refreshes.
+// holding it can send. The principal id is the caller's session as well as its client:
+// approval.SameRequester compares kind, channel, session and identity, so an approval or grant
+// one key asked for is not usable by another key. A token minted from a key names the key, so it
+// is that key's caller, across refreshes; a token minted from a session names the person.
 func GatePrincipal(p libauth.Principal, ok bool) (gate.CallerSurface, gate.Principal) {
 	switch {
 	case !ok:
 		return gate.SurfaceSocket, gate.Principal{Kind: gate.PrincipalAgent, Via: gate.ViaUnknown, UID: -1, SelfReported: true}
 	case IsConsolePerson(p):
-		return gate.SurfaceWeb, gate.WebSessionPrincipal(p.SessionID)
+		return gate.SurfaceWeb, withIdentity(gate.WebSessionPrincipal(p.SessionID), p)
 	case p.ID == LocalTrustID:
-		return gate.SurfaceSocket, gate.Principal{Kind: gate.PrincipalAgent, Via: gate.ViaMCPStdio, UID: -1, Client: p.ID, Session: p.ID, SelfReported: !p.Verified}
+		return gate.SurfaceSocket, withIdentity(gate.Principal{Kind: gate.PrincipalAgent, Via: gate.ViaMCPStdio, UID: -1, Client: p.ID, Session: p.ID, SelfReported: !p.Verified}, p)
 	case keyNamed(p, CLIKeyName):
-		return gate.SurfaceSocket, gate.Principal{Kind: gate.PrincipalAgent, Via: gate.ViaCLI, UID: -1, Client: "cerberus-cli", Session: p.ID, SelfReported: !p.Verified}
+		return gate.SurfaceSocket, withIdentity(gate.Principal{Kind: gate.PrincipalAgent, Via: gate.ViaCLI, UID: -1, Client: "cerberus-cli", Session: p.ID, SelfReported: !p.Verified}, p)
 	}
-	return gate.SurfaceSocket, gate.Principal{Kind: gate.PrincipalAgent, Via: ViaAPI, UID: -1, Client: p.ID, Session: p.ID, SelfReported: !p.Verified}
+	return gate.SurfaceSocket, withIdentity(gate.Principal{Kind: gate.PrincipalAgent, Via: ViaAPI, UID: -1, Client: p.ID, Session: p.ID, SelfReported: !p.Verified}, p)
+}
+
+// withIdentity puts the authenticated caller's identity, token id, scopes and auth method on
+// the gate principal g.
+func withIdentity(g gate.Principal, p libauth.Principal) gate.Principal {
+	g.Subject, g.TokenID, g.AuthMethod = p.ID, p.TokenID, authMethod(p)
+	// A key a person created names them as Parent ("user:<id>"); a token minted from a key
+	// names the key's id instead, resolved to its creator by stampKeyCreator.
+	if strings.HasPrefix(p.ID, "key:") && strings.HasPrefix(p.Parent, "user:") {
+		g.Parent = p.Parent
+	}
+	g.Scopes = append([]string(nil), p.Scopes...)
+	return g
+}
+
+// authMethod is how the HTTP layer authenticated p.
+func authMethod(p libauth.Principal) string {
+	switch {
+	case !p.Verified:
+		return AuthOff
+	case p.ID == LocalTrustID:
+		return AuthLocal
+	case IsConsolePerson(p):
+		return AuthSession
+	case strings.HasPrefix(p.ID, "key:") && p.TokenID == strings.TrimPrefix(p.ID, "key:"):
+		// The key itself (its own id as token id), whether or not a person made it (Parent).
+		return AuthAPIKey
+	}
+	return AuthToken
 }
 
 // GateContext is ctx entered into the gate (gate.BeginRequest) as the caller the auth guard
@@ -138,8 +177,11 @@ func GateContext(ctx context.Context) context.Context {
 	p, ok := libauth.FromContext(ctx)
 	surface, who := GatePrincipal(p, ok)
 	if c, isMCP := mcpCallerFrom(ctx); isMCP && ok {
-		surface, who = gate.SurfaceSocket, gate.Principal{Kind: gate.PrincipalAgent, Via: c.Via, UID: -1,
-			Client: clientLabel(c.Client), Session: p.ID, SelfReported: !p.Verified}
+		surface, who = gate.SurfaceSocket, withIdentity(gate.Principal{Kind: gate.PrincipalAgent, Via: c.Via, UID: -1,
+			Client: clientLabel(c.Client), Session: p.ID, SelfReported: !p.Verified}, p)
+	}
+	if creator, found := ctx.Value(keyCreatorKey{}).(string); found && who.Parent == "" && strings.HasPrefix(who.Subject, "key:") {
+		who.Parent = creator
 	}
 	return gate.WithPrincipal(gate.BeginRequest(ctx, surface), who)
 }

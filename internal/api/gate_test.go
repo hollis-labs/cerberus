@@ -37,8 +37,9 @@ var (
 	keyToken     = libauth.Principal{Verified: true, ID: "key:k1", Kind: libauth.KindService, TokenID: "t1", Parent: "key:k1", Scopes: []string{ScopeRead}}
 )
 
-// The principal mapping: only the owner's console session is a human; every key, token and
-// local-trust caller is an agent, named by its principal id.
+// The principal mapping: only the owner's console session is labeled a human; every key, token
+// and local-trust caller is an agent, named by its principal id. Every one carries its identity,
+// token id, scopes and auth method, which authority reads.
 func TestGatePrincipalMapping(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -65,6 +66,25 @@ func TestGatePrincipalMapping(t *testing.T) {
 	}
 	if _, p := GatePrincipal(apiKey, true); p.Client != "key:k1" || p.SelfReported {
 		t.Errorf("an api key's principal: %+v", p)
+	}
+	for _, c := range []struct {
+		name       string
+		p          libauth.Principal
+		subject    string
+		tokenID    string
+		authMethod string
+	}{
+		{"owner session", ownerSession, "user:u1", "", AuthSession},
+		{"api key", libauth.Principal{Verified: true, ID: "key:k1", Kind: libauth.KindService, TokenID: "k1", Scopes: []string{ScopeRead}}, "key:k1", "k1", AuthAPIKey},
+		{"api key a person made", libauth.Principal{Verified: true, ID: "key:k1", Kind: libauth.KindService, TokenID: "k1", Parent: "user:u1", Scopes: []string{ScopeRead}}, "key:k1", "k1", AuthAPIKey},
+		{"token minted from a key", keyToken, "key:k1", "t1", AuthToken},
+		{"token minted from the session", libauth.Principal{Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", TokenID: "tok", Scopes: []string{"*"}}, "user:u1", "tok", AuthToken},
+		{"local trust", localTrust, LocalTrustID, "", AuthLocal},
+	} {
+		_, p := GatePrincipal(c.p, true)
+		if p.Subject != c.subject || p.TokenID != c.tokenID || p.AuthMethod != c.authMethod || strings.Join(p.Scopes, ",") != strings.Join(c.p.Scopes, ",") || p.Verified() {
+			t.Errorf("%s: identity %+v, want subject %s token %s method %s scopes %v", c.name, p, c.subject, c.tokenID, c.authMethod, c.p.Scopes)
+		}
 	}
 }
 
@@ -259,9 +279,10 @@ func TestOwnerSessionApprovesAndTheApprovedMutationRuns(t *testing.T) {
 	if code, body := g.call(t, apiKey, "GET", "/api/approvals/nope", ""); code != 404 || !strings.Contains(body, `"code":"not_found"`) {
 		t.Fatalf("get unknown: %d %s", code, body)
 	}
-	// Neither the requester nor local trust approves: they never reach the broker.
+	// Neither the requester nor local trust approves: they hold no cerberus.approve (the guard
+	// answers 403 scope_required first; past it, the gate refuses as well).
 	for _, p := range []libauth.Principal{apiKey, localTrust, keyToken} {
-		if code, body := g.call(t, p, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`); code != 403 || !strings.Contains(body, `"code":"user_required"`) {
+		if code, body := g.call(t, p, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`); code != 403 || !strings.Contains(body, `"code":"approver_refused"`) || !strings.Contains(body, ScopeApprove) {
 			t.Fatalf("%s approving: %d %s", p.ID, code, body)
 		}
 	}
@@ -269,8 +290,9 @@ func TestOwnerSessionApprovesAndTheApprovedMutationRuns(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `"status":"approved"`) {
 		t.Fatalf("the owner's approve: %d %s", code, body)
 	}
-	if got, _ := w.Broker.Get(id); got.Decision == nil || !strings.HasPrefix(got.Decision.KeyFingerprint, "owner-session:") || got.Decision.By.Via != "web" {
-		t.Fatalf("the decision does not carry the owner-session proof: %+v", got.Decision)
+	if got, _ := w.Broker.Get(id); got.Decision == nil || got.Decision.KeyFingerprint != gate.GrantProof("user:u1") || got.Decision.By.Via != "web" ||
+		got.Decision.By.Subject != "user:u1" || got.Decision.By.AuthMethod != AuthSession {
+		t.Fatalf("the decision does not carry the decider's grant proof and identity: %+v", got.Decision)
 	}
 	// Deciding again is the old 409.
 	if code, body = g.call(t, ownerSession, "POST", "/api/approvals/"+id+"/decide", `{"approve":true}`); code != 409 || !strings.Contains(body, `"code":"approval_not_pending"`) {
@@ -296,7 +318,7 @@ func TestOwnerSessionApprovesAndTheApprovedMutationRuns(t *testing.T) {
 	if code, body = g.call(t, apiKey, "POST", "/api/resources/web/apply", `{"acknowledged":true,"plan":true}`); code != 200 || !strings.Contains(body, `"plan_hash":"sha256:`) {
 		t.Fatalf("plan: %d %s", code, body)
 	}
-	// Revoking is the owner's too; a revoke of a consumed approval is the old 409.
+	// Revoking needs approve too; a revoke of a consumed approval is the old 409.
 	if code, body = g.call(t, ownerSession, "POST", "/api/approvals/"+id+"/revoke", `{}`); code != 409 || !strings.Contains(body, `"code":"approval_not_approved"`) {
 		t.Fatalf("revoke consumed: %d %s", code, body)
 	}

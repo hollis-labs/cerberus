@@ -15,15 +15,17 @@ import (
 	"github.com/hollis-labs/cerberus/internal/target"
 )
 
-// Break glass (P3-5b): a person at their own terminal gets past an approve
-// decision, whatever channel or number of approvers it asks for, with a
-// reason and the target typed. It never gets past a deny. It is loud: a
+// Break glass (P3-5b): a principal holding cerberus.approve gets past an
+// approve decision, whatever channel or number of approvers it asks for,
+// with a reason and the target typed. It never gets past a deny. It is loud: a
 // break_glass record before the intent, a notification, and a follow-up in
 // `cerberus status` until acknowledged, plus the console header for a day.
 // It is rate-limited per target by the snapshot's break_glass. On a prod,
-// shared, not-ours or unlabeled target it is completed out of band, by the
-// owner signed in to the console (D2; a passkey in the old build), so a pty
-// alone is not enough there.
+// shared, not-ours or unlabeled target it is completed out of band, approved
+// by a principal holding cerberus.approve (D2; a passkey in the old build).
+// Breaking glass is self-approval, so with
+// cerberus.approvals.allow_self_approval false it is completed out of band on
+// every target, by another principal.
 
 // ConfirmSurface for a break-glass decision.
 const breakGlassSurface = "break_glass"
@@ -39,9 +41,9 @@ func (g *Gate) recordBreakGlass(ctx context.Context, spec Spec, resolved target.
 	return err
 }
 
-// typedTargetName is what a person types to name a target: the resource,
-// else its first identifying field, else its kind.
-func typedTargetName(t audit.Target) string {
+// TypedTargetName is what a caller types to name a target when it breaks
+// glass: the resource, else its first identifying field, else its kind.
+func TypedTargetName(t audit.Target) string {
 	if t.Resource != "" {
 		return t.Resource
 	}
@@ -67,27 +69,27 @@ func (g *Gate) breakGlassOnCall(ctx context.Context, call *Call, spec Spec, req 
 		return refuse("break glass needs the daemon, which keeps its record, its rate limit and its follow-up; start it with `cerberus daemon`, then retry")
 	}
 	p := call.intent.Principal
-	if p.Kind != string(PrincipalHuman) || p.Via != ViaCLI {
-		return refuse("break glass is for a person at their own terminal, and this caller is %s over %s; nothing ran", p.Kind, p.Via)
+	if !CanApprove(p) {
+		return refuse("break glass needs %s, which this caller (%s over %s) does not hold; nothing ran. Ask for the approval instead, without --break-glass", ApproveScope, p.Kind, p.Via)
 	}
 	bg := spec.BreakGlass
 	if strings.TrimSpace(bg.Reason) == "" {
 		return refuse("break glass needs a reason (--reason \"…\"), which goes on its record; nothing ran")
 	}
-	name := typedTargetName(call.intent.Target)
+	name := TypedTargetName(call.intent.Target)
 	if bg.Typed != name {
 		return refuse("break glass needs the target typed exactly (%s); nothing ran", name)
 	}
 	if spec.ApprovalID != "" {
-		// The retry after the owner's console approval on a protected
-		// target.
+		// The retry after the out-of-band approval on a protected target
+		// (or any target with self-approval off).
 		a, ok := broker.Get(spec.ApprovalID)
 		if !ok || a.BreakGlass == nil {
 			return refuse("approval %s is not a break-glass request; run the command again with --break-glass to ask for one", spec.ApprovalID)
 		}
 		// On a protected target the retry must spend an out-of-band approval,
 		// whatever channel the store says this one was met on (H4).
-		if err := g.consumeApproval(ctx, call, spec, protectedTarget(req.Target)); err != nil {
+		if err := g.consumeApproval(ctx, call, spec, protectedTarget(req.Target) || !broker.AllowsSelfApproval(), 0); err != nil {
 			return err
 		}
 		g.notify("Cerberus: break glass used", fmt.Sprintf("%s.%s on %s: %s", spec.Connector, spec.Operation, name, bg.Reason))
@@ -106,17 +108,18 @@ func (g *Gate) breakGlassOnCall(ctx context.Context, call *Call, spec Spec, req 
 	}
 	record := &approval.BreakGlass{Reason: bg.Reason, Typed: bg.Typed}
 	_, _, ttl := approvalTerms(req.Target, res)
-	if protectedTarget(req.Target) {
+	if protectedTarget(req.Target) || !broker.AllowsSelfApproval() {
 		// D2: on a protected target the break glass is completed out of
-		// band, by the owner on the console, so a pty is not enough.
+		// band, approved by a principal holding cerberus.approve; with
+		// self-approval off, by another one, on every target.
 		a, reqErr := broker.request(ctx, call.intent, res, approval.ChannelOutOfBand, approval.ScopeOnce, ttl, snap, record)
 		if reqErr != nil {
 			return codedError(args, CodeAuditUnavailable, reqErr)
 		}
 		g.notify("Cerberus: break glass requested", fmt.Sprintf("%s.%s on %s: %s", spec.Connector, spec.Operation, name, bg.Reason))
 		pending := codedError(args, CodeApprovalPending,
-			redact.Guidance("BREAK GLASS on %s, a prod, shared or not-ours target, is completed on the console: approve %s there, signed in as the owner (%s), then run this again with --break-glass and --approval %s",
-				name, a.ID, ApproveWith(a), a.ID))
+			redact.Guidance("BREAK GLASS on %s is completed out of band (a prod, shared or not-ours target, or self-approval is off): %s, then run this again with --break-glass and --approval %s",
+				name, ApproveWith(a), a.ID))
 		var coded *Error
 		if errors.As(pending, &coded) {
 			coded.Approval = approvalReference(a)
@@ -131,7 +134,7 @@ func (g *Gate) breakGlassOnCall(ctx context.Context, call *Call, spec Spec, req 
 		return consumeRefusal(args, a.ID, a, err)
 	}
 	spec.ApprovalID = a.ID
-	if err := g.consumeApproval(ctx, call, spec, false); err != nil {
+	if err := g.consumeApproval(ctx, call, spec, false, 0); err != nil {
 		return err
 	}
 	g.notify("Cerberus: break glass used", fmt.Sprintf("%s.%s on %s: %s", spec.Connector, spec.Operation, name, bg.Reason))
@@ -147,11 +150,13 @@ func (b *Broker) BreakGlassSince(t audit.Target, since time.Time) []approval.App
 func (b *Broker) UnackedBreakGlass() []approval.Approval { return b.store.UnackedBreakGlass() }
 
 // AckBreakGlassAs closes a break-glass use's follow-up for the caller behind
-// ctx: a person, never an MCP client, recorded as break_glass_acked.
+// ctx, recorded as break_glass_acked. Its route needs cerberus.approve; the
+// caller's kind and surface do not matter.
 func (b *Broker) AckBreakGlassAs(ctx context.Context, id, note string) (approval.Approval, error) {
 	by := principalFor(ctx, Spec{})
-	if strings.HasPrefix(by.Via, "mcp") || by.Kind != string(PrincipalHuman) {
-		return approval.Approval{}, errAckNotHuman
+	if cur, ok := b.store.Get(id); ok && !b.AllowsSelfApproval() && requestedBy(cur.Principal, by) {
+		// Closing one's own break glass's follow-up is self-approval.
+		return cur, errSelfApproval
 	}
 	a, err := b.store.AckBreakGlass(id, approval.Decision{By: by, Reason: note})
 	if err != nil {
@@ -165,7 +170,3 @@ func (b *Broker) AckBreakGlassAs(ctx context.Context, id, note string) (approval
 	}
 	return a, nil
 }
-
-// errAckNotHuman names where the follow-up is closed in this build: the owner, signed in to the
-// console (POST /api/approvals/{id}/ack-break-glass, decision 0.1). The old CLI verb is not served.
-var errAckNotHuman = redact.Guidance("a break-glass follow-up is acknowledged by the owner, signed in to the console: open the approval there and acknowledge it (POST /api/approvals/<id>/ack-break-glass)")

@@ -66,7 +66,7 @@ func TestSecretsSetAtTheCLI(t *testing.T) {
 	out, _, err := runCLI(t, s.secretsCmd(true, "ksm-value\r"), "", "secrets", "set", "keeper/ksm_config")
 	id := s.onlyApproval(t)
 	if err != nil || !strings.Contains(out, "Paste the value for keeper/ksm_config (it is not shown), then press Enter: \r\n") ||
-		!strings.Contains(out, "Approve "+id+" on the console, signed in as the owner, then run this again with --approval "+id) ||
+		!strings.Contains(out, "Approve "+id+" (any principal holding cerberus.approve approves it: `cerberus approvals approve "+id+"` with a key holding it, or on the console), then run this again with --approval "+id) ||
 		strings.Contains(out, "Stored") || strings.Contains(out, "ksm-value") {
 		t.Fatalf("first set: %v\n%s", err, out)
 	}
@@ -110,17 +110,17 @@ func TestSecretsSetAtTheCLI(t *testing.T) {
 	}
 }
 
-// An MCP caller (local trust) is refused outright: the CLI names both owner paths, and no
-// approval is asked for.
-func TestSecretsSetRefusesAnMCPCaller(t *testing.T) {
+// An MCP caller (local trust) without cerberus.approve is no surface apart: like any caller
+// without it, its set asks for an approval and stores nothing.
+func TestSecretsSetByAnMCPCallerAsksForAnApproval(t *testing.T) {
 	s := newReviewServer(t, "")
 	*s.as = libauth.Principal{Verified: true, ID: api.LocalTrustID, Kind: libauth.KindOperator, Scopes: cliKey.Scopes}
-	_, _, err := runCLI(t, s.secretsCmd(true, "op-token\n"), "", "secrets", "set", "onepassword/service_account_token")
-	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "a secret is stored by the owner: on the console") {
-		t.Fatalf("an MCP caller: %v", err)
+	out, _, err := runCLI(t, s.secretsCmd(true, "op-token\n"), "", "secrets", "set", "onepassword/service_account_token")
+	if err != nil || !strings.Contains(out, "--approval apr_") {
+		t.Fatalf("an MCP caller: %v\n%s", err, out)
 	}
-	if len(s.w.Broker.List()) != 0 {
-		t.Fatal("an MCP caller asked the owner for an approval")
+	if len(s.w.Broker.List()) != 1 {
+		t.Fatal("an MCP caller's set did not ask for an approval")
 	}
 	if _, kerr := keyring.Get("cerberus", "onepassword/service_account_token"); kerr == nil {
 		t.Fatal("an MCP caller stored the value")
@@ -218,7 +218,7 @@ func TestResourceVerbApprovalPending(t *testing.T) {
 		Approval: &gate.ApprovalRef{ID: "apr_x", Channel: "out_of_band"}}
 	m.err = pending
 	_, _, err := runCLI(t, s.resourceCmds(), "", "resource", "apply", "web", "--ack")
-	if err == nil || !strings.Contains(err.Error(), "409 approval_pending") || !strings.Contains(err.Error(), "Approve apr_x on the console, signed in as the owner, then run this again with --approval apr_x") {
+	if err == nil || !strings.Contains(err.Error(), "409 approval_pending") || !strings.Contains(err.Error(), "Approve apr_x (any principal holding cerberus.approve approves it: `cerberus approvals approve apr_x` with a key holding it, or on the console), then run this again with --approval apr_x") {
 		t.Fatalf("pending: %v", err)
 	}
 	_, _, err = runCLI(t, s.resourceCmds(), "", "resource", "apply", "web", "--ack", "--approval", "apr_x")

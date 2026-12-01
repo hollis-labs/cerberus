@@ -239,3 +239,27 @@ func TestUnitPath(t *testing.T) {
 		}
 	}
 }
+
+// cerberus.approvals.allow_self_approval is true unless set false; a wrong type or an unknown
+// key in the block is refused naming cerberus.approvals.
+func TestApprovalsAllowSelfApproval(t *testing.T) {
+	for _, c := range []struct {
+		raw  any
+		want bool
+	}{
+		{nil, true},
+		{map[string]any{"approvals": map[string]any{}}, true},
+		{map[string]any{"approvals": map[string]any{"allow_self_approval": true}}, true},
+		{map[string]any{"approvals": map[string]any{"allow_self_approval": false}}, false},
+	} {
+		s, err := Parse(c.raw, "/u/op")
+		if err != nil || s.Approvals.AllowSelfApproval() != c.want {
+			t.Fatalf("Parse(%v): %v, %v; want %v", c.raw, s.Approvals.AllowSelfApproval(), err, c.want)
+		}
+	}
+	for _, block := range []map[string]any{{"allow_self_approval": 3.0}, {"self_approval": false}} {
+		if _, err := Parse(map[string]any{"approvals": block}, "/u/op"); err == nil || !strings.Contains(err.Error(), "cerberus.approvals") {
+			t.Errorf("approvals %v: want an error naming cerberus.approvals, got %v", block, err)
+		}
+	}
+}

@@ -198,9 +198,12 @@ func install(t *testing.T, p admintest.Plugin) (string, admintest.Installed) {
 	return root, in
 }
 
-// owner is the owner's console session, which the gate classes a person.
+// owner is the owner's console session as the HTTP layer establishes it: a person, the user's
+// identity, and the owner role's "*" (cerberus.approve among it).
 func owner() context.Context {
-	return gate.WithPrincipal(gate.BeginRequest(context.Background(), gate.SurfaceWeb), gate.WebSessionPrincipal("s1"))
+	p := gate.WebSessionPrincipal("s1")
+	p.Subject, p.AuthMethod, p.Scopes = "user:u_owner", "session", []string{"*"}
+	return gate.WithPrincipal(gate.BeginRequest(context.Background(), gate.SurfaceWeb), p)
 }
 
 // An existing third-party-style plugin, installed in an adopted root as the old build left it,

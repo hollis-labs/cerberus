@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,10 +24,11 @@ import (
 // D7 runs `resource apply <id> --ack`; tachyon and tether sysop call the same verbs.
 //
 // What the old in-process path did with the daemon down is gone: the verbs need the serving
-// Cerberus, which records every attempt. A policy approval is the owner's on the console: the
-// first run is answered 409 approval_pending, and the same command with --approval <id> runs it
-// once the owner has approved it. Old's terminal confirm (tty_confirm) and --break-glass need a
-// person at the CLI, which no API key is (decision 0.1), so they are not carried.
+// Cerberus, which records every attempt. A policy approval is decided by any principal holding
+// cerberus.approve: the first run is answered 409 approval_pending, and the same command with
+// --approval <id> runs it once approved. A caller holding cerberus.approve can instead break
+// glass with --break-glass --reason, on the verb's …/break-glass route (cli_breakglass.go). Old's
+// terminal confirm (tty_confirm) is not carried.
 
 // resourceVerbs are the mutations, with the old fallback line each printed on success.
 var resourceVerbs = []struct{ verb, done, short, long string }{
@@ -55,6 +57,51 @@ type mutationBody struct {
 	OpsID        string `json:"ops_id,omitempty"`
 	WorkstreamID string `json:"workstream_id,omitempty"`
 	Task         string `json:"task,omitempty"`
+	// BreakGlass is --break-glass with --reason and the target typed; it is read only on the
+	// …/break-glass route, which mutationPath picks when it is set.
+	BreakGlass *gate.BreakGlassRequest `json:"break_glass,omitempty"`
+}
+
+// mutationPath is base, or its break-glass form when body breaks glass.
+func mutationPath(base string, body mutationBody) string {
+	if body.BreakGlass != nil {
+		return base + "/break-glass"
+	}
+	return base
+}
+
+// postMutation posts body to the mutation at base (its break-glass form when body breaks glass).
+func postMutation(ctx context.Context, cl *apiClient, base string, body mutationBody, out *api.OpResult) error {
+	return cl.post(ctx, mutationPath(base, body), body, out)
+}
+
+// withBreakGlass is body breaking glass on the mutation at base, when f asks for it: the plan of
+// exactly this body is fetched and shown on errOut, and the target typed on in (cli_breakglass.go).
+func withBreakGlass(ctx context.Context, cl *apiClient, in io.Reader, errOut io.Writer, base string, body mutationBody, f breakGlassFlags) (mutationBody, error) {
+	if !f.on {
+		return body, nil
+	}
+	if err := f.check(); err != nil {
+		return body, err
+	}
+	planBody := body
+	planBody.Plan, planBody.ApprovalID, planBody.BreakGlass = true, "", nil
+	var res api.OpResult
+	if err := cl.post(ctx, base, planBody, &res); err != nil {
+		return body, err
+	}
+	var shown *gate.ConnectorPlan
+	if len(res.Plan) > 0 {
+		if err := json.Unmarshal(res.Plan, &shown); err != nil {
+			return body, fmt.Errorf("the plan to break glass on could not be read: %w", err)
+		}
+	}
+	typed, err := breakGlassTyped(in, errOut, shown, f)
+	if err != nil {
+		return body, err
+	}
+	body.BreakGlass = &gate.BreakGlassRequest{Reason: f.reason, Typed: typed}
+	return body, nil
 }
 
 // withRefs is b carrying refs.
@@ -75,6 +122,7 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 		var ack bool
 		var approvalID, output string
 		var install, noInstall bool
+		var bg breakGlassFlags
 		c := &cobra.Command{
 			Use:   v.verb + " <resource-id>",
 			Short: v.short,
@@ -98,8 +146,12 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 			if err != nil {
 				return err
 			}
+			base := "/resources/" + url.PathEscape(id) + "/" + v.verb
+			if body, err = withBreakGlass(cmd.Context(), cl, cmd.InOrStdin(), cmd.ErrOrStderr(), base, body, bg); err != nil {
+				return pendingHint(err, approvalID)
+			}
 			var res api.OpResult
-			err = cl.post(cmd.Context(), "/resources/"+url.PathEscape(id)+"/"+v.verb, body, &res)
+			err = postMutation(cmd.Context(), cl, base, body, &res)
 			if err != nil {
 				return pendingHint(err, approvalID)
 			}
@@ -115,8 +167,9 @@ func resourceMutationCommands(client func() (*apiClient, error)) []*cobra.Comman
 			return printOpResult(cmd.OutOrStdout(), cmd.ErrOrStderr(), res, fmt.Sprintf("%s resource %s", v.done, id))
 		}
 		c.Flags().BoolVar(&ack, "ack", false, "acknowledge the operation; every resource mutation requires it")
-		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once the owner has approved it on the console")
+		c.Flags().StringVar(&approvalID, "approval", "", "run under this approval, once a holder of cerberus.approve has approved it")
 		c.Flags().StringVarP(&output, "output", "o", outputText, "output format: text|json")
+		bg.register(c)
 		if opsVerbs[v.verb] {
 			addOpsFlags(c)
 		}
@@ -200,7 +253,7 @@ dry run, and writes nothing.`,
 	}
 	logs.Flags().IntVarP(&lines, "lines", "n", 50, "number of log lines to return")
 	logs.Flags().StringVar(&stream, "stream", "stdout", "log stream to read: stdout or stderr")
-	logs.Flags().StringVar(&logsApproval, "approval", "", "read under this approval, once the owner has approved it on the console")
+	logs.Flags().StringVar(&logsApproval, "approval", "", "read under this approval, once a holder of cerberus.approve has approved it")
 	return append(out, plan, logs)
 }
 
@@ -259,8 +312,8 @@ func opFailure(res api.OpResult, fallback string) error {
 	return fmt.Errorf("%s failed", fallback)
 }
 
-// pendingHint adds, to a refusal that names a pending approval, what the owner does on the
-// console and the command to run after; the command still fails (exit 1), as old's did, so a
+// pendingHint adds, to a refusal that names a pending approval, who approves it and the command
+// to run after; the command still fails (exit 1), as old's did, so a
 // script never takes a pending call for done. Named with --approval and still pending, it says
 // that approval is not approved yet.
 func pendingHint(err error, named string) error { return pendingHintFlag(err, named, "--approval") }
@@ -273,7 +326,7 @@ func pendingHintFlag(err error, named, flag string) error {
 		return err
 	}
 	if named != "" {
-		return fmt.Errorf("%w\napproval %s is not approved yet: the owner approves it on the console, signed in; then run this again", err, named)
+		return fmt.Errorf("%w\napproval %s is not approved yet: %s; then run this again", err, named, whoApproves(named))
 	}
-	return fmt.Errorf("%w\nApprove %s on the console, signed in as the owner, then run this again with %s %s", err, refused.Approval.ID, flag, refused.Approval.ID)
+	return fmt.Errorf("%w\nApprove %s (%s), then run this again with %s %s", err, refused.Approval.ID, whoApproves(refused.Approval.ID), flag, refused.Approval.ID)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/hollis-labs/cerberus/internal/redact"
 )
@@ -34,6 +35,12 @@ type Principal struct {
 	Client     string `json:"client,omitempty"`
 	Session    string `json:"session,omitempty"`
 	OnBehalfOf string `json:"on_behalf_of,omitempty"`
+	// OnBehalfOfSubject is the identity (Subject) of the caller automation
+	// acts for: a pipeline run's starter. Set by Cerberus, never from a
+	// claim. It is not this principal's identity and carries none of the
+	// starter's grants; the self-approval setting compares it, so with
+	// self-approval off the starter does not approve the run's approvals.
+	OnBehalfOfSubject string `json:"on_behalf_of_subject,omitempty"`
 	// ActingFor is the kind of caller automation acts for: a pipeline run's
 	// initiator. Set by Cerberus, never from a claim; policy treats
 	// automation acting for an agent as that agent (B2).
@@ -49,6 +56,18 @@ type Principal struct {
 	AuthMethod string   `json:"auth_method,omitempty"`
 	TokenID    string   `json:"token_id,omitempty"`
 	Scopes     []string `json:"scopes,omitempty"`
+	// Parent is the user who created the caller's API key ("user:<id>"),
+	// when known (audit.Principal.Parent).
+	Parent string `json:"parent,omitempty"`
+}
+
+// Identity is p's identity for self-approval and distinct approvers: the user
+// who created its key when known (Parent), else its own Subject.
+func (p Principal) Identity() string {
+	if parent := strings.TrimSpace(p.Parent); parent != "" {
+		return parent
+	}
+	return strings.TrimSpace(p.Subject)
 }
 
 // Verified reports whether the caller's identity is a verified token's.
@@ -146,8 +165,12 @@ func PipelinePrincipal(ctx context.Context, id string) Principal {
 	if caller, ok := PrincipalFrom(ctx); ok {
 		p.OnBehalfOf = fmt.Sprintf("%s via %s", caller.Kind, caller.Via)
 		p.ActingFor = caller.Kind
+		p.OnBehalfOfSubject = caller.Identity()
 		if caller.Kind == PrincipalAutomation {
 			p.ActingFor = caller.ActingFor
+			if p.OnBehalfOfSubject == "" {
+				p.OnBehalfOfSubject = caller.OnBehalfOfSubject
+			}
 		}
 		if caller.Client != "" {
 			p.OnBehalfOf += " (" + caller.Client + ")"

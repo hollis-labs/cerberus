@@ -63,8 +63,8 @@ func writeOps(t *testing.T, sink audit.Sink, n int) {
 	}
 }
 
-// approveAs asks for the owner's approval as the key, has the owner approve it on the console, and
-// returns its id.
+// approveAs asks for an approval as the key (without approve), has the owner (holding it)
+// approve it, and returns its id.
 func (g *gatedAPI) approveAs(t *testing.T, path, body string) string {
 	t.Helper()
 	id := g.pendingID(t, apiKey, "POST", path, body)
@@ -98,14 +98,14 @@ func pruneChain(t *testing.T, dir string) (*gatedAPI, *audit.FileSink, *clock) {
 	return g, sink, clk
 }
 
-// audit prune is the owner's (decision 0.1): an MCP client is refused 428 and asks for nothing;
-// without the acknowledgment nothing is asked for or removed; a key's first call asks for the
-// owner's approval (409 approval_pending) and removes nothing while it is pending; once the
-// owner approves it on the console, the key's retry naming it removes exactly the planned month
-// files, with old's records (an intent before, an outcome after, connector audit, operation
-// prune, target audit.log {before, removed}), on the server's own sink, and the chain still
-// verifies. The owner signed in on the console prunes directly.
-func TestAuditPruneIsTheOwners(t *testing.T) {
+// audit prune is an owner operation: without the acknowledgment nothing is asked for or
+// removed; a caller without cerberus.approve (a key, an MCP client) asks for an approval (409
+// approval_pending) and removes nothing while it is pending; once a principal holding approve
+// approves it, the key's retry naming it removes exactly the planned month files, with old's
+// records (an intent before, an outcome after, connector audit, operation prune, target
+// audit.log {before, removed}), on the server's own sink, and the chain still verifies. A
+// caller holding approve prunes directly.
+func TestAuditPruneIsAnOwnerOperation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "audit")
 	g, sink, _ := pruneChain(t, dir)
 	body := `{"before":"2026-11-01T00:00:00Z","acknowledged":true}`
@@ -115,7 +115,7 @@ func TestAuditPruneIsTheOwners(t *testing.T) {
 		t.Fatalf("plan: %d %s", code, out)
 	}
 	code, out = g.call(t, localTrust, "POST", "/api/audit/prune", body)
-	wantCode(t, "an MCP client pruning", code, out, http.StatusPreconditionRequired, "approval_required")
+	wantCode(t, "an MCP client without approve pruning", code, out, http.StatusConflict, "approval_pending")
 	code, out = g.call(t, apiKey, "POST", "/api/audit/prune", `{"before":"2026-11-01T00:00:00Z"}`)
 	wantCode(t, "a prune without the acknowledgment", code, out, http.StatusConflict, "acknowledgment_required")
 	code, out = g.call(t, ownerSession, "POST", "/api/audit/prune", `{"before":"2026-11-01T00:00:00Z"}`)
@@ -180,12 +180,13 @@ func TestAuditPruneIsTheOwners(t *testing.T) {
 	_ = sink
 }
 
-// The owner signed in on the console prunes directly, with the acknowledgment.
-func TestTheOwnerOnTheConsolePrunes(t *testing.T) {
+// A caller holding cerberus.approve (the owner's console session) prunes directly, with the
+// acknowledgment.
+func TestAnApproveHolderPrunesDirectly(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "audit")
 	g, _, _ := pruneChain(t, dir)
 	code, out := g.call(t, ownerSession, "POST", "/api/audit/prune", `{"before":"2026-10-01T00:00:00Z","acknowledged":true}`)
-	if code != http.StatusOK || !strings.Contains(out, `"removed":["2026-09.jsonl"]`) || !strings.Contains(out, `"proof":"console"`) {
+	if code != http.StatusOK || !strings.Contains(out, `"removed":["2026-09.jsonl"]`) || !strings.Contains(out, `"proof":"grant:`) {
 		t.Fatalf("the owner's prune: %d %s", code, out)
 	}
 }
@@ -244,11 +245,12 @@ func copyOldChainInto(t *testing.T, dir string) audit.Head {
 	return head
 }
 
-// audit reanchor is the owner's too: an MCP client is refused 428; a key asks for the owner's
-// approval and writes nothing until it names one the owner approved; the record is old's
+// audit reanchor is an owner operation too: a caller without cerberus.approve (an MCP client,
+// a key) asks for an approval and writes nothing until it names one a principal holding approve
+// approved; the record is old's
 // chain_reanchored, which moves the anchor, after which the chain verifies again; a chain that
 // vouches for its tail has nothing to reanchor (200, as old answered).
-func TestAuditReanchorIsTheOwners(t *testing.T) {
+func TestAuditReanchorIsAnOwnerOperation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "audit")
 	g := cutChain(t, dir)
 	code, out := g.call(t, apiKey, "POST", "/api/audit/reanchor/plan", "")
@@ -257,7 +259,7 @@ func TestAuditReanchorIsTheOwners(t *testing.T) {
 	}
 	before := out
 	code, out = g.call(t, localTrust, "POST", "/api/audit/reanchor", `{"acknowledged":true}`)
-	wantCode(t, "an MCP client reanchoring", code, out, http.StatusPreconditionRequired, "approval_required")
+	wantCode(t, "an MCP client without approve reanchoring", code, out, http.StatusConflict, "approval_pending")
 	code, out = g.call(t, apiKey, "POST", "/api/audit/reanchor", `{}`)
 	wantCode(t, "a reanchor without the acknowledgment", code, out, http.StatusConflict, "acknowledgment_required")
 

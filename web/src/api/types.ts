@@ -497,6 +497,10 @@ export interface ApprovalInfo {
     reason?: string
     same_surface?: boolean
   }
+  // More than one approver: how many distinct principals must approve, and
+  // "k of N approved" so far. Absent for one approver.
+  approvers?: number
+  progress?: string
   consumed_at?: string
   revoked_at?: string
   // A grant's uses (scope session or window, P3-5).

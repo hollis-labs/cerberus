@@ -323,8 +323,9 @@ func (x *export) planAnchor() *plan {
 	return pl
 }
 
-// planApprovals is R6: new's store reads whole, its owner-session seals verify (gate's check,
-// run only on a whole chain, so opening the store writes nothing), and its file continues old's.
+// planApprovals is R6: new's store reads whole, its sealed decisions verify (grant and
+// owner-session; gate's check, run only on a whole chain, so opening the store writes nothing),
+// and its file continues old's.
 // After the append old's store reads to the same next seq.
 func (x *export) planApprovals(context.Context) (*plan, error) {
 	r := x.r

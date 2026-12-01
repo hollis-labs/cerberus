@@ -16,15 +16,18 @@ import (
 // in-process CLI has none, so it meets only tty_confirm itself (D3).
 //
 // Out-of-band decisions are verified by an approval.PresenceVerifier. The
-// old build's was the passkey service; passkeys are dropped (decision 0.1)
-// and the default here is OwnerSessionVerifier: an out-of-band decision
-// counts only when it was made by the owner signed in to the console
-// (DecideAs with an OwnerSession), sealed with the audit sink's digest key.
+// old build's was the passkey service; passkeys are dropped and the default
+// here is GrantVerifier: an out-of-band decision counts only when it was
+// made by a principal holding ApproveScope (DecideAs), sealed with its
+// identity under the audit sink's digest key.
 type Broker struct {
 	store    *approval.Store
 	sink     audit.Sink
 	logger   *slog.Logger
 	verifier approval.PresenceVerifier
+	// noSelfApproval is cerberus.approvals.allow_self_approval: false. The
+	// zero value allows self-approval, the default.
+	noSelfApproval bool
 }
 
 // NewBroker opens the store in dir. What the fold found wrong is logged,
@@ -37,7 +40,7 @@ func NewBroker(sink audit.Sink, dir string) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Broker{store: store, sink: sink, logger: slog.Default(), verifier: OwnerSessionVerifier{Key: sink}}
+	b := &Broker{store: store, sink: sink, logger: slog.Default(), verifier: GrantVerifier{Key: sink}}
 	for _, p := range store.Problems {
 		b.logger.Warn("approvals.store_problem", "problem", p)
 	}
@@ -45,12 +48,21 @@ func NewBroker(sink audit.Sink, dir string) (*Broker, error) {
 }
 
 // SetVerifier replaces the out-of-band proof check (nil keeps the current
-// one). Tests use it; the daemon keeps the default OwnerSessionVerifier.
+// one). Tests use it; the daemon keeps the default GrantVerifier.
 func (b *Broker) SetVerifier(v approval.PresenceVerifier) {
 	if v != nil {
 		b.verifier = v
 	}
 }
+
+// SetAllowSelfApproval is cerberus.approvals.allow_self_approval (default
+// true): false refuses an approve by the identity that asked (checkDecider),
+// and makes an owner operation's caller holding ApproveScope ask another
+// principal rather than meet the step itself (OwnerApproval).
+func (b *Broker) SetAllowSelfApproval(allow bool) { b.noSelfApproval = !allow }
+
+// AllowsSelfApproval reports cerberus.approvals.allow_self_approval.
+func (b *Broker) AllowsSelfApproval() bool { return b == nil || !b.noSelfApproval }
 
 // List is every approval, newest first; Get is one.
 func (b *Broker) List() []approval.Approval { return b.store.List() }
@@ -67,11 +79,18 @@ func (b *Broker) Request(ctx context.Context, intent audit.Record, res policy.Re
 	return b.request(ctx, intent, res, channel, scope, ttl, snap, nil)
 }
 
+// The approval asks for as many distinct approvers as the matching rules do
+// (approversOf), when it is met out of band; break glass gets past the
+// number (P3-5b), so its approval asks for one.
 func (b *Broker) request(ctx context.Context, intent audit.Record, res policy.Result, channel, scope string, ttl time.Duration, snap PlanSnapshot, bg *approval.BreakGlass) (approval.Approval, error) {
+	approvers := 0
+	if bg == nil && channel == approval.ChannelOutOfBand {
+		approvers = approversOf(res)
+	}
 	a, err := b.store.Request(approval.Approval{
 		Principal: intent.Principal, Connector: intent.Connector, Operation: intent.Operation, Effect: intent.Effect,
 		Target: intent.Target, ArgsDigest: intent.ArgsDigest, PlanHash: snap.Hash, Shown: snap.Shown, Rule: decidingRule(res), Reason: res.Reason(),
-		Channel: channel, Scope: scope, RequestOperationID: intent.OperationID, BreakGlass: bg,
+		Channel: channel, Scope: scope, Approvers: approvers, RequestOperationID: intent.OperationID, BreakGlass: bg,
 	}, ttl)
 	if err != nil {
 		return approval.Approval{}, err
@@ -81,11 +100,20 @@ func (b *Broker) request(ctx context.Context, intent audit.Record, res policy.Re
 }
 
 // Decide records a decision, verifying an out-of-band one's proof (for the
-// default verifier, the owner-session marker DecideAs sets).
+// default verifier, the grant proof and seal DecideAs sets). An approve that
+// leaves a multi-approver approval pending is recorded as
+// approval_approve_recorded, not approval_decided: nothing is decided yet.
 func (b *Broker) Decide(ctx context.Context, id string, d approval.Decision) (approval.Approval, error) {
 	a, err := b.store.Decide(id, d, b.verifier)
 	if err != nil {
 		return a, err
+	}
+	if a.Status == approval.Pending {
+		b.recordWith(ctx, audit.KindApprovalApproveRecorded, a, "", func(ref *audit.ApprovalRef) {
+			by := d.By
+			ref.DecidedBy, ref.KeyFingerprint = &by, d.KeyFingerprint
+		})
+		return a, nil
 	}
 	b.record(ctx, audit.KindApprovalDecided, a, "")
 	if d.Approve && a.IsGrant() {
@@ -188,6 +216,9 @@ func (b *Broker) recordWith(ctx context.Context, kind string, a approval.Approva
 	if a.Decision != nil {
 		by := a.Decision.By
 		ref.DecidedBy, ref.KeyFingerprint, ref.DecidedSameSurface = &by, a.Decision.KeyFingerprint, a.Decision.SameSurface
+	}
+	if a.Approvers > 1 {
+		ref.Approvers, ref.Approved = a.Approvers, a.ApprovedBy()
 	}
 	if with != nil {
 		with(ref)

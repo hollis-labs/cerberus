@@ -15,6 +15,7 @@
 //	  build: {install_after_build: true}  # the old config.yaml build block
 //	  fleet: {repo_roots: ["~/dev"], bin_dirs: ["~/.local/bin"]}  # the fleet inventory
 //	  ops: {enabled: false, endpoint: "", token_file: "", ..., map: {resources: {}, projects: {}}}
+//	  approvals: {allow_self_approval: true}  # may a principal approve what it asked for
 //
 // install_root is adopted in place from the old build: the live resource units point their
 // ExecStart and log paths into it, so moving it would rewrite and restart every unit
@@ -52,6 +53,12 @@
 // outcome to the Ops service, off unless ops.enabled, and the resource and project to Ops
 // identifier mapping, which applies whether or not posting is on. It does not depend on
 // event_export: the post observes the audit records the gate writes, in supervise mode only.
+//
+// approvals.allow_self_approval (default true) says whether a principal holding cerberus.approve
+// may approve an approval its own identity (the same user, or the same API key) asked for, and
+// meet an owner operation's approval step itself. False makes every such approve come from
+// another principal holding cerberus.approve; a deny or a revoke is never restricted. The
+// default keeps a single-owner install working: the owner approves their own requests.
 //
 // connectors is the old connector-config.yaml as config keys, the same shape: each managed
 // plugin's declared fields, its MCP exposure and its limits (supervise mode, slice 7).
@@ -136,6 +143,19 @@ type Settings struct {
 	// Connectors is the managed plugins' settings, the old connector-config.yaml: never nil
 	// entries; SHA256 fingerprints the block as YAML, empty when unset.
 	Connectors pluginhost.ConnectorConfig
+	// Approvals is the approvals block.
+	Approvals Approvals
+}
+
+// Approvals is the approvals block.
+type Approvals struct {
+	// SelfApproval is allow_self_approval; nil when unset (true).
+	SelfApproval *bool `yaml:"allow_self_approval"`
+}
+
+// AllowSelfApproval is cerberus.approvals.allow_self_approval: the key when set, else true.
+func (a Approvals) AllowSelfApproval() bool {
+	return a.SelfApproval == nil || *a.SelfApproval
 }
 
 // Scheduler is the scheduler block.
@@ -195,7 +215,7 @@ func Parse(raw any, home string) (Settings, error) {
 		block = m
 	}
 	known := map[string]bool{"install_root": true, "adopt_root": true, "mode": true, "self_resource_id": true, "unit_path": true, "cli_key_file": true, "mcp_key_file": true,
-		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true, "fleet": true, "ops": true}
+		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true, "fleet": true, "ops": true, "approvals": true}
 	var unknown []string
 	for k := range block {
 		if !known[k] {
@@ -268,6 +288,9 @@ func Parse(raw any, home string) (Settings, error) {
 		}
 	}
 	if s.Connectors, err = connectors(block["connectors"]); err != nil {
+		return s, err
+	}
+	if err = strict(block["approvals"], "approvals", &s.Approvals); err != nil {
 		return s, err
 	}
 	return s, nil

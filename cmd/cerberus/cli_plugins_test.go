@@ -105,7 +105,7 @@ func TestPluginInstallAtTheCLINeedsTheOwnersApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := s.onlyApproval(t)
-	if !strings.Contains(out, "fresh") || !strings.Contains(out, "Approve "+id+" on the console") || !strings.Contains(out, "--approval "+id) {
+	if !strings.Contains(out, "fresh") || !strings.Contains(out, "Approve "+id+" (any principal holding cerberus.approve") || !strings.Contains(out, "--approval "+id) {
 		t.Fatalf("pending install output:\n%s", out)
 	}
 	withApproval := append(append([]string(nil), install...), "--approval", id)

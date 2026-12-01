@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -302,73 +301,68 @@ func (g *Gate) LiftFreeze(ctx context.Context, id, approvalID string) (brake.Sta
 	return st, g.recordBrakes(ctx, sink, "lift_freeze", "FREEZE "+id+" lifted ("+proof+")", st, t)
 }
 
-// liftProof is what authorizes lifting a brake. A person lifts it, never an
-// agent or MCP, and only with an out-of-band approval decided by the owner
-// signed in to the console (OwnerSessionVerifier): the first call asks for
-// it and answers approval_pending; the call naming it lifts.
-//
-// The old build met the approval with a passkey, and lifted on a person's
-// terminal alone (proof "tty") when no passkey was enrolled. With passkeys
-// gone (decision 0.1) the owner's console session is always the proof, so
-// there is no terminal floor: every lift needs the console approval.
+// liftProof is what authorizes lifting a brake: the owner-operation step
+// (OwnerApproval). A caller holding ApproveScope lifts it directly; any other
+// caller asks for an out-of-band approval, answered approval_pending, and the
+// call naming it lifts once a principal holding ApproveScope approved it.
 func (g *Gate) liftProof(ctx context.Context, operation string, t audit.Target, id, approvalID string) (string, error) {
 	return g.ownerApproval(ctx, opArgs{Connector: "brake", Operation: operation}, t, id, approvalID, "lifting "+id)
 }
 
-// errOwnerPaths names both ways the owner recovers from a brake (the lead's ruling (a)+(b) on
-// decision 0.1): on the console, or from the CLI naming an approval the owner decided there.
-const errOwnerPaths = "the owner does it on the console, signed in; or run it from the CLI with --approval <id> once the owner has approved that request on the console"
-
-// ownerApproval is what lifting a brake or resetting a suspension needs: an out-of-band
-// approval the owner decided on the console (sealed with the owner session). Any caller but an
-// MCP client may ask for one, a person on the console or an operator's key at the CLI, and
-// the retry naming it goes ahead once the owner has approved; a person still decides, so the
-// decision 0.1 boundary holds. An MCP client is never let through.
+// ownerApproval is OwnerApproval for lifting a brake or resetting a suspension.
 func (g *Gate) ownerApproval(ctx context.Context, args opArgs, t audit.Target, id, approvalID, what string) (string, error) {
 	return g.OwnerApproval(ctx, OwnerApprovalRequest{Connector: args.Connector, Operation: args.Operation, Target: t, ArgsDigest: id,
-		ApprovalID: approvalID, What: what, Rule: "brake." + args.Operation, Reason: "a brake is lifted, and a suspension reset, by the owner on the console"})
+		ApprovalID: approvalID, What: what, Rule: "brake." + args.Operation, Reason: "a brake is lifted, and a suspension reset, by a holder of " + ApproveScope + " or with their approval"})
 }
 
-// OwnerApprovalRequest is an operation only the owner authorizes (the lead's ruling (a) on
-// decision 0.1): what it is, what the approval binds to, and how it is shown.
+// OwnerApprovalRequest is an owner operation: its route scope is not enough on its own, and it
+// also needs ApproveScope, held by the caller or by the principal who approved it. What it is,
+// what the approval binds to, and how it is shown.
 type OwnerApprovalRequest struct {
 	Connector, Operation string
 	Target               audit.Target
 	// ArgsDigest is what the approval binds to besides the target.
 	ArgsDigest string
-	// ApprovalID names the approval the owner decided; empty asks for one.
+	// ApprovalID names the approval a principal holding ApproveScope decided; empty meets the
+	// step directly when the caller holds it, and otherwise asks for one.
 	ApprovalID string
 	// What names the act in the refusals ("installing plugin echo").
 	What string
 	// Rule and Reason are what the approval request records as its deciding rule.
 	Rule, Reason string
-	// Plan, when set, is the plan the owner is shown and the approval binds to by its hash.
+	// Plan, when set, is the plan the approver is shown and the approval binds to by its hash.
 	Plan func(context.Context) (plan.Plan, error)
+	// Approvers is how many distinct principals holding ApproveScope must approve (the policy
+	// rule's approvers, on an OwnerAuthorized call policy asked to approve); 0 or 1 is one.
+	Approvers int
 }
 
-// OwnerApproval is ownerApproval for a lane: an out-of-band approval the owner decided on the
-// console, asked for by any caller but an MCP client, sealed with the owner session and
-// verified on consume. It answers the proof ("approval:<id>"), or the coded refusal:
-// approval_required (428) for an MCP client or an approval that cannot be used,
-// approval_pending (409, the approval under details) when one is asked for or still pending.
+// OwnerApproval is an owner operation's extra step, by grant, on any surface (MCP included):
+//   - a caller holding ApproveScope meets it directly, with no approval named: the proof is
+//     its grant proof ("grant:<digest of its identity>"). That is self-approval, so with
+//     cerberus.approvals.allow_self_approval false it asks for an approval instead;
+//   - any other caller asks for an out-of-band once approval (approval_pending, 409, the
+//     approval under details), and the retry naming it consumes it once a principal holding
+//     ApproveScope approved it: the proof is "approval:<id>". An approval that cannot be used
+//     is approval_required (428).
 func (g *Gate) OwnerApproval(ctx context.Context, r OwnerApprovalRequest) (string, error) {
 	proof, _, _, err := g.ownerApprovalFor(ctx, r)
 	return proof, err
 }
 
 // PolicyApproves reports whether policy asked for an approval of this OwnerAuthorized call,
-// which only the owner's approval (OwnerApproval) meets: a lane's own shortcut for the owner on
-// the console (the console session, the typed plugin id) is not an approval, so it does not.
+// which the owner-operation step (OwnerApproval) meets too.
 func (c *Call) PolicyApproves() bool { return c != nil && c.policyApprove != nil }
 
-// OwnerApproval is the gate's OwnerApproval for this call: the owner's out-of-band approval,
-// asked for or consumed once. On an OwnerAuthorized call that policy asked to approve, the same
-// approval meets the policy too (the lead's ruling (a)): the request names the policy's rule
-// beside the owner's, and the approval consumed, with the plan it binds, is written on the
-// call's records as a policy approval's is.
+// OwnerApproval is the gate's OwnerApproval for this call, met directly or with an approval
+// consumed once. On an OwnerAuthorized call that policy asked to approve, the same step meets
+// the policy too (the lead's ruling (a)): the request names the policy's rule beside the
+// operation's, and an approval consumed, with the plan it binds, is written on the call's
+// records as a policy approval's is.
 func (c *Call) OwnerApproval(ctx context.Context, r OwnerApprovalRequest) (string, error) {
 	if res := c.policyApprove; res != nil {
 		r.Reason += fmt.Sprintf("; policy also asks for an approval (rule %s), which this one approval meets", decidingRule(*res))
+		r.Approvers = max(r.Approvers, approversOf(*res))
 	}
 	proof, id, planHash, err := c.g.ownerApprovalFor(ctx, r)
 	if err == nil && id != "" {
@@ -378,8 +372,8 @@ func (c *Call) OwnerApproval(ctx context.Context, r OwnerApprovalRequest) (strin
 }
 
 // ConsolePerson reports whether ctx's caller is a person on the console: a human over the web
-// with a session the HTTP layer established (api.GatePrincipal of the owner's console session),
-// never a self-reported web claim, a key, local trust or MCP.
+// with a session the HTTP layer established, never a self-reported web claim, a key, local trust
+// or MCP. It is a label for interactive confirmations (a typed id or phrase), never authority.
 func ConsolePerson(ctx context.Context) bool {
 	who, ok := PrincipalFrom(ctx)
 	return ok && who.Kind == PrincipalHuman && who.Via == ViaWeb && !who.SelfReported && who.Session != "" &&
@@ -392,30 +386,51 @@ func (g *Gate) ownerApprovalFor(ctx context.Context, r OwnerApprovalRequest) (pr
 	args := opArgs{Connector: r.Connector, Operation: r.Operation}
 	what := r.What
 	p := principalFor(ctx, Spec{})
-	if strings.HasPrefix(p.Via, "mcp") {
-		return "", "", "", codedError(args, CodeApprovalRequired,
-			redact.Guidance("%s is not done by an MCP client (this caller is %s over %s): %s", what, p.Kind, p.Via, errOwnerPaths))
+	selfOK := g.broker.AllowsSelfApproval()
+	// Met directly: a caller holding ApproveScope is the one approver the step asks for. Where it
+	// asks for more (r.Approvers > 1), meeting it directly counts as one approval only: the
+	// approval is asked for and approved by the caller in the same call, and stays pending for
+	// the others, who approve it out of band.
+	direct := r.ApprovalID == "" && CanApprove(p) && selfOK
+	if direct && r.Approvers <= 1 {
+		return GrantProof(identityOf(p)), "", "", nil
 	}
 	broker := g.broker
 	if broker == nil {
 		return "", "", "", codedError(args, CodeApprovalPending,
-			redact.Guidance("%s needs the owner's approval on the console, and this Cerberus holds no approvals (observe mode): %s", what, errOwnerPaths))
+			redact.Guidance("%s needs %s or an approval decided by a principal holding it, and this Cerberus holds no approvals (observe mode)", what, ApproveScope))
 	}
 	snap := PlanSnapshot{}
 	if r.Plan != nil {
 		if snap, err = specPlanSnapshot(ctx, Spec{Plan: r.Plan}); err != nil {
-			return "", "", "", codedError(args, CodeAuditUnavailable, redact.GuidanceWrap(err, "the plan the owner approves could not be computed, so nothing ran"))
+			return "", "", "", codedError(args, CodeAuditUnavailable, redact.GuidanceWrap(err, "the plan the approver is shown could not be computed, so nothing ran"))
 		}
 	}
 	if r.ApprovalID == "" {
 		intent := audit.Record{OperationID: audit.NewID(), Principal: p, Connector: args.Connector, Operation: args.Operation, Effect: string(contract.EffectAdmin), Target: r.Target, ArgsDigest: r.ArgsDigest}
-		a, rerr := broker.request(ctx, intent, policy.Result{Decision: policy.Approve, Matched: []policy.Match{{Rule: r.Rule, Decision: policy.Approve, Reason: r.Reason}}},
+		match := policy.Match{Rule: r.Rule, Decision: policy.Approve, Reason: r.Reason}
+		if r.Approvers > 1 {
+			match.Approval = &policy.Approval{Channel: approval.ChannelOutOfBand, Approvers: r.Approvers}
+		}
+		a, rerr := broker.request(ctx, intent, policy.Result{Decision: policy.Approve, Matched: []policy.Match{match}},
 			approval.ChannelOutOfBand, approval.ScopeOnce, 30*time.Minute, snap, nil)
 		if rerr != nil {
 			return "", "", "", codedError(args, CodeAuditUnavailable, rerr)
 		}
+		who := "a principal holding " + ApproveScope
+		switch {
+		case direct:
+			// The caller's own approve is the first of several.
+			if a, rerr = broker.DecideAs(ctx, a.ID, ApprovalDecisionArgs{Approve: true, Reason: "met directly by the caller, which holds " + ApproveScope}); rerr != nil {
+				return "", "", "", consumeRefusal(args, a.ID, a, rerr)
+			}
+			who = fmt.Sprintf("%d more principal(s) holding %s (your approve is one: %s)", a.RequiredApprovers()-a.ApprovedBy(), ApproveScope, a.Progress)
+		case CanApprove(p):
+			// Only self-approval being off brings a holder here.
+			who = "another principal holding " + ApproveScope + " (self-approval is off)"
+		}
 		pending := codedError(args, CodeApprovalPending,
-			redact.Guidance("%s is approved by the owner on the console: approve %s there, signed in, then run it again with --approval %s", what, a.ID, a.ID))
+			redact.Guidance("%s needs an approval from %s: %s, then run it again with --approval %s (approval_id)", what, who, ApproveWith(a), a.ID))
 		var coded *Error
 		if errors.As(pending, &coded) {
 			coded.Approval = approvalReference(a)
@@ -424,9 +439,9 @@ func (g *Gate) ownerApprovalFor(ctx context.Context, r OwnerApprovalRequest) (pr
 	}
 	// The channel is required here, never read from the store, where a
 	// same-uid process could write an approval met on a terminal (H-b); the
-	// out-of-band decision's owner-session seal is verified on consume.
+	// out-of-band decision's grant seal is verified on consume.
 	a, err := broker.Consume(ctx, r.ApprovalID, approval.ConsumeCheck{Connector: args.Connector, Operation: args.Operation, Principal: p, Target: r.Target,
-		ArgsDigest: r.ArgsDigest, PlanHash: snap.Hash, RequireOutOfBand: true})
+		ArgsDigest: r.ArgsDigest, PlanHash: snap.Hash, RequireOutOfBand: true, RequireApprovers: r.Approvers})
 	if err != nil {
 		return "", "", "", consumeRefusal(args, r.ApprovalID, a, err)
 	}

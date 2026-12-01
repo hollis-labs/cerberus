@@ -1,11 +1,11 @@
-# CI for the Substrate port (branch substrate-port). Shape follows hollis-labs/substrate
-# docs/adopting-substrate.md section 9; main keeps its own workflows until cutover.
+# CI for Cerberus on Substrate (the port is merged into main). Shape follows hollis-labs/substrate
+# docs/adopting-substrate.md section 9.
 name: ci
 on:
   push:
-    branches: [substrate-port]
+    branches: [main, substrate-port]
   pull_request:
-    branches: [substrate-port]
+    branches: [main, substrate-port]
 permissions:
   contents: read
 concurrency:

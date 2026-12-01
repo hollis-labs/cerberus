@@ -20,6 +20,8 @@ package approval
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hollis-labs/cerberus/internal/audit"
@@ -90,12 +92,27 @@ type Approval struct {
 	ExpiredReason string `json:"expired_reason,omitempty"`
 	Channel       string `json:"channel"`
 	Scope         string `json:"scope"`
-	Approvers     int    `json:"approvers,omitempty"`
+	// Approvers is how many distinct identities must approve (the rule's
+	// approvers). It is set only above one: 0 (and 1) is one approve, as
+	// before multi-approver was enforced. See Approvals.
+	Approvers int `json:"approvers,omitempty"`
 
 	// RequestOperationID is the audit operation id of the call that asked.
 	RequestOperationID string `json:"request_operation_id,omitempty"`
 
+	// Decision is the decisive decision: the deny, or the approve that
+	// met the approval (with Approvers above one, the last of them).
 	Decision *Decision `json:"decision,omitempty"`
+	// Approvals are, on an approval asking for more than one approver, the
+	// approving decisions so far, in order, each sealed on its own: the
+	// partial approves (store event approve_recorded) and then the decisive
+	// one (event decided), which is Decision too. Empty for one approver,
+	// where Decision alone is the approve. Folded from the events, never
+	// taken from a requested event.
+	Approvals []Decision `json:"approvals,omitempty"`
+	// Progress is "k of N approved" on an approval asking for more than one
+	// approver: derived when the store folds it, never stored.
+	Progress string `json:"progress,omitempty"`
 
 	ConsumedAt          time.Time `json:"consumed_at,omitzero"`
 	ConsumedOperationID string    `json:"consumed_operation_id,omitempty"`
@@ -175,6 +192,57 @@ type Decision struct {
 	// (I5, 2026-09-30): it reads "web (passkey, same surface)", apart from
 	// an approval made elsewhere.
 	SameSurface bool `json:"same_surface,omitempty"`
+}
+
+// RequiredApprovers is how many distinct identities must approve: at least
+// one.
+func (a Approval) RequiredApprovers() int { return max(1, a.Approvers) }
+
+// Approves are the approving decisions recorded on the approval: Approvals
+// on a multi-approver one, else the one approving Decision.
+func (a Approval) Approves() []Decision {
+	if len(a.Approvals) > 0 {
+		return append([]Decision(nil), a.Approvals...)
+	}
+	if a.Decision != nil && a.Decision.Approve {
+		return []Decision{*a.Decision}
+	}
+	return nil
+}
+
+// ApprovedBy is how many distinct identities have approved so far.
+func (a Approval) ApprovedBy() int {
+	seen := map[string]bool{}
+	for _, d := range a.Approves() {
+		seen[DeciderKey(d)] = true
+	}
+	return len(seen)
+}
+
+// progress is "k of N approved".
+func (a Approval) progress() string {
+	return fmt.Sprintf("%d of %d approved", a.ApprovedBy(), a.RequiredApprovers())
+}
+
+// DeciderKey is the identity a decision counts as, for distinct approvers:
+// the user who created the decider's key when known (By.Parent), else the
+// decider's user or key id (By.Subject, "user:<id>", "key:<id>"); a
+// decision recorded without one (a decision 0.1 owner-session approve)
+// counts as its session, then as its proof. Decisions with none of them all
+// count as one identity, the unknown one, never as several.
+func DeciderKey(d Decision) string {
+	switch {
+	case strings.TrimSpace(d.By.Parent) != "":
+		// A key a person created counts as that person.
+		return "id:" + strings.TrimSpace(d.By.Parent)
+	case strings.TrimSpace(d.By.Subject) != "":
+		return "id:" + strings.TrimSpace(d.By.Subject)
+	case d.By.Session != "":
+		return "session:" + d.By.Session
+	case d.KeyFingerprint != "":
+		return "proof:" + d.KeyFingerprint
+	}
+	return ""
 }
 
 // ApproveWith is the command that decides this approval, for a caller told

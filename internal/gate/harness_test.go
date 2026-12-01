@@ -305,11 +305,27 @@ func ResetSuspension(ctx context.Context, sink audit.Sink, store brake.Store, id
 	return brakeGate(sink, store).ResetSuspension(ctx, id, typed, "")
 }
 
-// ownerConsole is the decider the HTTP layer establishes as the owner signed
-// in to the console.
-var ownerConsole = OwnerSession{ConsolePerson: true, SessionID: "sess_owner"}
+// ownerPrincipal is the owner's console session as the HTTP layer establishes
+// it: a human over the web, the user's identity, and the owner role's "*".
+func ownerPrincipal() Principal {
+	p := WebSessionPrincipal("sess_owner")
+	p.Subject, p.AuthMethod, p.Scopes = "user:u_owner", "session", []string{"*"}
+	return p
+}
 
-// asOwner is ctx as the owner's console session: a human over the web.
+// asOwner is ctx as the owner's console session.
 func asOwner() context.Context {
-	return WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), WebSessionPrincipal("sess_owner"))
+	return WithPrincipal(BeginRequest(context.Background(), SurfaceWeb), ownerPrincipal())
+}
+
+// keyPrincipal is an API key as the HTTP layer establishes it: an agent via
+// api, named by its id, holding scopes.
+func keyPrincipal(id string, scopes ...string) Principal {
+	return Principal{Kind: PrincipalAgent, Via: "api", UID: -1, Client: "key:" + id, Session: "key:" + id,
+		Subject: "key:" + id, TokenID: id, AuthMethod: "api_key", Scopes: scopes}
+}
+
+// asKey is ctx as an API key holding scopes.
+func asKey(id string, scopes ...string) context.Context {
+	return WithPrincipal(BeginRequest(context.Background(), SurfaceSocket), keyPrincipal(id, scopes...))
 }

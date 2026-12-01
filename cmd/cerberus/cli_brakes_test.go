@@ -136,7 +136,7 @@ func (s *brakeServer) ownerApproves(t *testing.T, id string) {
 	t.Helper()
 	var decided any
 	err := s.c.post(context.Background(), "/approvals/"+id+"/decide", gate.ApprovalDecisionArgs{Approve: true}, &decided)
-	if err == nil || !strings.Contains(err.Error(), "403 user_required") {
+	if err == nil || !strings.Contains(err.Error(), "403 approver_refused") {
 		t.Fatalf("the key approving its own request: %v", err)
 	}
 	was := *s.as
@@ -182,7 +182,7 @@ func TestAKeyLiftsAtTheCLIOnlyWithTheOwnersApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := s.onlyApproval(t)
-	if !strings.Contains(out, "Approve "+id+" on the console") || !strings.Contains(out, "--approval "+id) {
+	if !strings.Contains(out, "Approve "+id+" (any principal holding cerberus.approve") || !strings.Contains(out, "--approval "+id) {
 		t.Fatalf("pending lift output:\n%s", out)
 	}
 	if _, err = s.run(t, false, "", "lockdown", "--off", "--approval", id); err == nil || !strings.Contains(err.Error(), "409 approval_pending") || !strings.Contains(err.Error(), "not approved yet") {
@@ -195,7 +195,7 @@ func TestAKeyLiftsAtTheCLIOnlyWithTheOwnersApproval(t *testing.T) {
 
 	*s.as = libauth.Principal{Verified: true, ID: api.LocalTrustID, Kind: libauth.KindOperator, Scopes: cliKey.Scopes}
 	_, err = s.run(t, false, "", "lockdown", "--off", "--approval", id)
-	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "on the console, signed in") || !strings.Contains(err.Error(), "--approval <id>") || !strings.Contains(err.Error(), "/keys/cli.key") {
+	if err == nil || !strings.Contains(err.Error(), "428 approval_required") || !strings.Contains(err.Error(), "lifting a brake needs cerberus.approve or an approval decided by a holder of it") || !strings.Contains(err.Error(), "--approval <id>") || !strings.Contains(err.Error(), "/keys/cli.key") {
 		t.Fatalf("an MCP caller lifting: %v", err)
 	}
 	*s.as = cliKey
@@ -212,9 +212,10 @@ func TestAKeyLiftsAtTheCLIOnlyWithTheOwnersApproval(t *testing.T) {
 	}
 }
 
-// The owner's own console session asks to lift a freeze the same way: the first --off asks for
-// the approval and the CLI names it; once the owner approves, --off --approval <id> lifts.
-func TestLiftWithTheOwnersApproval(t *testing.T) {
+// The owner's own console session holds cerberus.approve, so its --off (with the typed phrase
+// at the terminal) lifts a freeze directly: no approval is asked for, and the lift is recorded
+// with the owner's grant proof.
+func TestTheOwnerLiftsAFreezeDirectly(t *testing.T) {
 	s := newBrakeServer(t, true)
 	if _, err := s.run(t, false, "", "freeze", "--scope", "id=web"); err != nil {
 		t.Fatal(err)
@@ -222,23 +223,18 @@ func TestLiftWithTheOwnersApproval(t *testing.T) {
 	fid := s.state(t).Freezes[0].ID
 	*s.as = theOwner
 	out, err := s.run(t, true, "lift "+fid+"\n", "freeze", "--off", fid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := s.onlyApproval(t)
-	if !strings.Contains(out, "Approve "+id+" on the console") || !strings.Contains(out, "--approval "+id) {
-		t.Fatalf("pending lift output:\n%s", out)
-	}
-	var decided any
-	if err = s.c.post(context.Background(), "/approvals/"+id+"/decide", gate.ApprovalDecisionArgs{Approve: true}, &decided); err != nil {
-		t.Fatal(err)
-	}
-	out, err = s.run(t, true, "lift "+fid+"\n", "freeze", "--off", fid, "--approval", id)
 	if err != nil || !strings.Contains(out, "Lifted.\nNo brake is engaged.\n") {
-		t.Fatalf("lift with the approval: %v\n%s", err, out)
+		t.Fatalf("the owner's lift: %v\n%s", err, out)
 	}
-	if len(s.state(t).Freezes) != 0 {
-		t.Fatal("the freeze was not lifted")
+	if len(s.state(t).Freezes) != 0 || len(s.w.Broker.List()) != 0 {
+		t.Fatalf("freezes %+v, approvals %+v", s.state(t).Freezes, s.w.Broker.List())
+	}
+	var recorded bool
+	for _, r := range s.w.Records(audit.KindBrakeChanged) {
+		recorded = recorded || (r.Operation == "lift_freeze" && strings.HasPrefix(r.Note, "FREEZE "+fid+" lifted (grant:"))
+	}
+	if !recorded {
+		t.Fatalf("no brake_changed for the lift: %+v", s.w.Records(audit.KindBrakeChanged))
 	}
 }
 
@@ -274,7 +270,7 @@ func TestBreakerListAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := s.onlyApproval(t)
-	if !strings.Contains(out, "Approve "+id+" on the console") || !strings.Contains(out, "--approval "+id) {
+	if !strings.Contains(out, "Approve "+id+" (any principal holding cerberus.approve") || !strings.Contains(out, "--approval "+id) {
 		t.Fatalf("pending reset output:\n%s", out)
 	}
 	if _, err = s.run(t, false, "", "breaker", "reset", sid, "--approval", id); err == nil || !strings.Contains(err.Error(), "not approved yet") {

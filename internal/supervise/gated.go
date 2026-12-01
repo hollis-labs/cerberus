@@ -27,6 +27,9 @@ type Request struct {
 	Plan bool
 	// ConfirmedPlanHash runs a plan the caller confirmed.
 	ConfirmedPlanHash string
+	// BreakGlass is the caller breaking glass on this call (P3-5b); only a break-glass route
+	// sets it.
+	BreakGlass *gate.BreakGlassRequest
 	// InstallAfterBuildOverride is the CLI's --install-after-build; nil means no override.
 	InstallAfterBuildOverride *bool
 	// Refs are the Ops identifiers the caller resolved (its flags, then its environment); the
@@ -81,7 +84,7 @@ func (s *Service) mutationSpec(cfg *config.ConfigV2, req Request, facts gate.Dep
 		Connector: localconn.Definition().ID, Operation: req.Verb, Op: op, Known: known,
 		Config: args, Acknowledged: req.Acknowledged, Resources: gate.ConfigResourceLookup(cfg),
 		ApprovalID: req.ApprovalID, PlanOnly: req.Plan, DryRun: req.Plan, ConfirmedPlanHash: req.ConfirmedPlanHash,
-		Deploy: facts,
+		BreakGlass: req.BreakGlass, Deploy: facts,
 	}
 	if req.Plan {
 		spec.ApprovalID, spec.ConfirmedPlanHash = "", ""

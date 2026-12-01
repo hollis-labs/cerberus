@@ -152,7 +152,7 @@ the operation gate (`internal/gate`) as old's `recordMutation` did:
    `cerb:"untrusted"`), and the outcome record (`operation_failed` for a result with `success:false`).
 
 The table of what old routes away from a plain run (`supervise/approvertest`: approval id, plan, confirmed plan,
-lockdown, freeze) runs against the real lane for the owner's console session and for an API key, with old's codes.
+lockdown, freeze) runs against the real lane for a console session and for an API key, with old's codes.
 
 A dev session's `stop` and `remove` record the pause, and `apply`, `deploy` and `reload` clear it, in the class A
 store (`pause_state`), never in `~/.cerberus/paused.<id>`. A successful `apply`, `deploy`, `reload` or `sync`
@@ -181,7 +181,7 @@ restart attempt <n> of <max>`.
   itself), with the applied snapshot's enforcement (`gate.SnapshotEnforcement`): shadow except what the snapshot
   enforces and the built-in protections (`policy.BaselineEnforced`: an agent's change to production or to an
   owner-administered target). A snapshot that fails its hash check is recorded (`gate.RecordPolicyLoad`);
-- the approvals broker in `<data dir>/approvals`, with the owner-session verifier (below);
+- the approvals broker in `<data dir>/approvals`, with the grant verifier ("Authority and approvals", below);
 - the brakes in `<data dir>/brakes`, read with the audit chain's brake records, and the rate limits.
 
 Observe mode opens none of these and writes nothing.
@@ -229,26 +229,30 @@ Served today:
   contract), with the old shapes, held byte for byte to the old types by goldens;
 - the approvals routes, the old socket's `/approvals` with the old bodies: `GET /api/approvals` (`ApprovalList`) and
   `GET /api/approvals/{id}` (`cerberus.read`); `POST /api/approvals/{id}/decide`, `/revoke` and `/ack-break-glass`
-  (`cerberus.approve`, person-only). Refusals use the flat body with old's statuses (`gate.ApprovalErrorStatus`). In
+  (`cerberus.approve`, any principal holding it). Refusals use the flat body with old's statuses (`gate.ApprovalErrorStatus`). In
   observe mode they answer 503 `approvals_unavailable`: old holds the approvals until the handover;
 - the brake routes, the old socket's `/brakes` with the old bodies (`gate.BrakesView`, `BrakeEngageArgs`,
   `BrakeLiftArgs`, `BrakeResetArgs`): `GET /api/brakes` (`cerberus.read`); `POST /api/brakes/lockdown`,
   `/lockdown/lift`, `/freeze`, `/freeze/{id}/lift` and `/suspensions/{id}/reset` (`cerberus.admin`). The gate decides
-  the rest: anyone holding admin engages (an agent may stop itself). Lifting a brake and resetting a suspension are
-  the owner's, on the console or from the CLI naming an out-of-band approval the owner decided on the console: a
-  key's first call is 409 `approval_pending` with `details.approval`, and its retry with `approval_id` goes through
-  once the owner has approved (the lift's record notes `approval:<id>`); the owner's console session resets with the
-  typed `reset <id>`. An MCP client (local trust) is refused with 428 `approval_required`. A brake that is not engaged is old's 409
+  the rest: anyone holding admin engages (an agent may stop itself). Lifting a brake and resetting a suspension are owner
+  operations ("Authority and approvals", below): a caller holding `cerberus.approve` does it directly (the record
+  notes its `grant:` proof; a console person also types `reset <id>`, a confirmation, not authority); any other
+  caller's first call is 409 `approval_pending` with `details.approval`, and its retry with `approval_id` goes through
+  once a holder of `cerberus.approve` approved it (the record notes `approval:<id>`). MCP callers follow the same
+  rules. A brake that is not engaged is old's 409
   (`not_engaged`), a freeze without a match 400 `invalid_args`. In observe mode they answer 503 `brakes_unavailable`.
 
 **The caller in the gate.** Each request is entered into the gate as the caller the guard established
-(`api.GateContext`): the owner's console session is a human via `web`, named by its session; local trust (MCP stdio)
+(`api.GateContext`): a console session is a human via `web`, named by its session; local trust (MCP stdio)
 is an agent via `mcp_stdio`; an MCP tool call is an agent via `mcp_http` (HTTP `/mcp`, stamped in-process) or
 `mcp_stdio` (`cerberus mcp`'s own key, named `cerberus-mcp`), whoever sent it, with the MCP client's clientInfo name as
 its client (a label, unverified, as on main) and the principal id as its session; the CLI's key (named `cerberus-cli`, D6) is an
 agent via `cli`; any other API key, any token minted at `/api/token` and auth's off-mode operator are agents via
 `api`. An agent's principal id is its client and its session, so an approval one key asked for is not usable by
-another (`approval.SameRequester`). The label chooses default policy; it is never approval.
+another (`approval.SameRequester`). The label chooses default policy; it never decides authority. Every principal
+also carries its authenticated identity (`Subject`: `user:<id>` or `key:<id>`), token id, scopes and auth method,
+which requests and decisions record, and, for an API key a person created (or a token minted from one), that
+person (`Parent`: `user:<id>`, read from the identity module's key record when the token does not name it).
 
 **L6 is read_sensitive** in supervise mode, as old's `ResourceLogs` was: the read passes the gate as `local.logs`
 (intent and outcome, brakes, policy, an approval named by `?approval_id=`), egress policy shapes `content`
@@ -261,30 +265,90 @@ Observe mode:
 - runtime state comes from an `Observer`: the supervision lane, through `laneObserver` (`cmd/cerberus/observer.go`). L3 carries a systemd unit's `systemd_*` fields from its show record;
 - mutations answer `409 observe_mode`; L6 is not recorded; the approvals and brake routes answer 503.
 
-**Approve.** `cerberus.approve` is the owner's console identity session only (decision 0.1). Two rules enforce it:
-- The approve routes accept only the identity module's session principal (kind `user`, a session id, no token id
-  or parent). An API key, any token minted at `/api/token` (from a key or from the owner's own session), and local
-  trust get `403 user_required`.
-- No machine credential may be minted with `*`, `cerberus.*` or `cerberus.approve`. `api.KeyGuard` refuses this on
-  `POST /api/identity/keys`, `/api/identity/pairing-codes` and `/api/identity/me/keys`, and the offline `identity key create` refuses the
-  same scopes.
+**Approve.** Deciding is the `cerberus.approve` scope, from any principal on any surface; the section "Authority
+and approvals" below has the whole model. `api.KeyGuard` no longer refuses any scope: it only keeps the reserved key
+names (`cerberus-cli`, `cerberus-mcp`) to one live key each, on `POST /api/identity/keys`,
+`/api/identity/pairing-codes` and `/api/identity/me/keys` and in the offline `identity key create`.
 
-**Owner-session approvals.** Passkeys are gone (decision 0.1). The decide route passes `gate.OwnerSession` (the
-caller is a console person, and its session id) to `Broker.DecideAs`, which puts the owner-session proof on an
-approve: the marker `owner-session:` and a digest of the session id, in the field the passkey fingerprint used, so the
-approvals file format is unchanged. The decision's `assertion` carries a seal: the time it was made and an HMAC, under
-the audit chain's digest key (`audit/.digest_key`, 0600), over the approval id, the action's digests, the verdict, the
-marker and that time. `gate.OwnerSessionVerifier` accepts an out-of-band approval only with that proof and a seal that
-verifies, on a human's approve over the web console, when it is decided and again when it is used. `cerberus audit
-verify` checks the chain against its keychain anchor and every owner-session seal in the approvals store
-(`gate.VerifyApprovals`, which export-legacy runs too in slice 10): a seal that does not verify fails it, and a
-pre-cutover decision (a passkey, no seal) is listed as legacy and accepted. A process that can write the approvals
-store but cannot read the key cannot forge a decision; one running as the owner can read the key, which is the residual
-risk recorded under post-adoption improvements in `docs/conversion-notes.md`. The no-self-approval rule is old's: a decider
-on the requester's own surface is refused, except the owner's console session on an out-of-band approval.
-
-Order of the handler, outermost first: `api.KeyGuard`, then `identity.Middleware` (cookie to bearer, with
+Order of the handler, outermost first: `api.KeyGuard` (reserved key names), then `identity.Middleware` (cookie to bearer, with
 `X-Requested-With` and a same-origin `Origin` on cookie writes), then the host (guard, routes).
+
+## Authority and approvals
+
+Authority is grants (plan decision 0.1, revision 12: the portfolio rule). Cerberus provides the mechanisms (scopes,
+settings, enforcement) and defaults; the operator decides the policy. What kind of caller something is (a person, an
+agent, the console, the CLI, MCP) never decides what it may do.
+
+**Scopes.**
+
+| Scope | Allows |
+|---|---|
+| `cerberus.read` | reads: lists, status, logs (gated by policy), approvals list and show, whoami |
+| `cerberus.operate` | resource runs: start, stop, reload, apply, deploy, sync; pipelines |
+| `cerberus.use` | what Substrate's admin and member roles grant; Cerberus treats it as `cerberus.operate` (`api.UseImpliesOperate`) |
+| `cerberus.admin` | removals and configuration: connectors, plugins, hosts, secrets, policy, brakes, audit maintenance |
+| `cerberus.approve` | deciding approvals (approve, deny), revoking one, acknowledging a break glass, meeting an owner operation's approval step, breaking glass, confirming on the call |
+
+**Roles** come from Substrate identity: `owner` holds `*` (every scope, approve included); `admin` holds
+`cerberus.admin`, `cerberus.use` and `cerberus.read`; `member` holds `cerberus.use` and `cerberus.read`; `guest` holds
+`cerberus.read`. Several owners (and admins) are supported: each is its own identity, and each owner can approve. An
+API key holds exactly the scopes it was minted with.
+
+**Approving, on any surface.** A principal holding `cerberus.approve` decides an approval on the console's approvals
+page, with `cerberus approvals approve|deny|revoke|ack-break-glass <id>`, over the API (`POST
+/api/approvals/{id}/decide|revoke|ack-break-glass`) or with the MCP tool `cerberus_approval_decide` (`approval_id`,
+`approve`, `reason`). A caller without the scope is refused 403 naming it. An agent told `approval_pending` waits with
+`cerberus_approval_wait`, then retries with the approval id; it can decide the approval itself only if its key holds
+`cerberus.approve` (and self-approval is allowed).
+
+**Owner operations** (brake lift and breaker reset, `secrets set`, audit prune and reanchor, policy apply, enforce
+and posture set or reset, plugin install, upgrade and review accept, and the policy approval of an owner-authorized
+call) need their route scope (`cerberus.admin`) and an approval step (`gate.OwnerApproval`):
+- a caller that holds `cerberus.approve` meets it directly; its record carries its `grant:` proof;
+- any other caller gets 409 `approval_pending` with the approval under `details.approval`, and the same call with
+  `approval_id` (CLI `--approval <id>`) goes through once a holder of `cerberus.approve` approved it.
+
+The plugin console's typed id and the brake reset's typed phrase are confirmations for interactive callers, not
+authority. A plugin source directory outside the transfer root is open only to the CLI's own key and to callers
+holding `cerberus.approve`.
+
+**Identity** is the user behind a call: a console session's user, a token minted from it, or, for an API key, the
+user who created the key when known (the key's creating user); a key minted offline (`cerberus identity key create`),
+with no creating user, is its own identity. A person and the keys they made are one identity. An approval asked for
+before identities were recorded is compared by its recorded session.
+
+**Self-approval** is `cerberus.approvals.allow_self_approval` (default `true`). "Self" is the same identity (above),
+never the same surface. It covers confirming on the call and acknowledging one's own break glass too. With it `false`, a
+principal may not approve an approval it asked for, and a holder of `cerberus.approve` does not meet an owner
+operation's step directly: it asks, and another holder approves. Deny and revoke are never restricted. The default
+keeps a single-owner install working.
+
+**Multi-approver.** A policy rule's approval may name `approvers: N`. The approval stays pending until N distinct
+identities (above: a person and their own keys count once) have approved; the requester is not counted when self-approval is off; one deny
+decides it denied. Each approving decision is sealed and verified when the approval is used.
+
+**Seals.** An approve is verified when it is made and again every time it is used, since the approvals file can be
+edited in between (`gate.GrantVerifier`). It carries a proof in the field the old passkey fingerprint used (so the
+file format is unchanged) and a seal in its `assertion`, an HMAC under the audit chain's digest key
+(`audit/.digest_key`, 0600):
+- **v2** (now): the marker `grant:` and a digest of the decider's identity; the MAC covers the approval id, the
+  action's digests, the verdict, the marker, the decider's identity, the scope used and the time.
+- **v1** (decision 0.1, before revision 12): the marker `owner-session:` and a digest of the console session; still
+  accepted exactly as before, so approvals decided or pending across the upgrade stay consumable.
+
+`cerberus audit verify` checks every sealed decision of either version (`gate.VerifyApprovals`, which
+`export-legacy` runs too): a seal that does not verify fails it, and a pre-cutover passkey decision (no seal) is
+listed as legacy. A process that can write the approvals store but cannot read the key cannot forge a decision; one
+running as the owner's OS user can read the key, the residual risk recorded in `docs/conversion-notes.md`.
+
+**Best-practice defaults (recommendations, not rules).**
+- Keep `cerberus.approve` with people (the owner role has it) unless you want an agent to approve; an agent key that
+  holds it can decide its own requests while self-approval is allowed.
+- Mint keys with the fewest scopes they need: the CLI and MCP keys with read, operate and admin, a client that only
+  reads with `cerberus.read`.
+- With more than one person able to approve, consider `allow_self_approval: false`, or `approvers: 2` on the rules
+  that matter, so a second identity signs off.
+- Grant `admin` or `member` roles to people who operate but should not approve.
 
 ## Configuration
 
@@ -330,13 +394,15 @@ through `cerberus mcp`. The server is `cerberus` 0.1.0, as on main.
   built from it, so a client sees what it saw. Plugin tools generated at runtime come with the plugin host (slice 7).
 - **One process supervises.** Every tool calls `/api` through a `Backend`: in `serve`, the API's own handlers
   in-process under the caller's principal (`MuxBackend`); in `cerberus mcp`, the serving Cerberus over loopback with
-  its own key (`cerberus.mcp_key_file`, the key named `cerberus-mcp`: read, operate, admin, never approve). `cerberus mcp` starts only config, logging, auth and mcp: no database, data directory, signing
+  its own key (`cerberus.mcp_key_file`, the key named `cerberus-mcp`: read, operate and admin by the runbook's
+  default; approve only if the operator grants it). `cerberus mcp` starts only config, logging, auth and mcp: no database, data directory, signing
   key or loop. With no serving Cerberus a call fails naming the address; nothing runs in-process instead.
 - **Scopes.** `/mcp` needs `cerberus.read`. Each tool then needs its own scope, checked before it runs
   (`mcp.Authorize`): the scope of the route it calls, or for a tool not served yet, from its old effect (reads read;
-  resource and pipeline runs operate; removals and configuration, host and connector writes admin). No tool needs
-  `cerberus.approve`. Stdio runs under local trust with `cerberus.read`, `.operate` and `.admin`; its calls reach the
-  API as the `cerberus-mcp` key, which cannot hold approve, and approving answers any MCP call 403 `user_required`.
+  resource and pipeline runs operate; removals and configuration, host and connector writes admin).
+  `cerberus_approval_decide` needs `cerberus.approve`. Stdio runs under local trust with scopes that only let a call
+  through (approve included); its calls reach the API as the `cerberus-mcp` key, whose own scopes decide: without
+  `cerberus.approve` a decide is refused 403 naming the scope.
 - **The caller is the MCP client's, as on main.** The gate records HTTP `/mcp` as an agent via `mcp_http` and
   `cerberus mcp` as an agent via `mcp_stdio`, each with the MCP client's name (`api.MCPClientHeader` carries it from
   stdio, read only from the `cerberus-mcp` key's calls), so policy rules naming a client match as before, and the
@@ -345,7 +411,8 @@ through `cerberus mcp`. The server is `cerberus` 0.1.0, as on main.
   client together, failing closed, until a person resets it.
 - **Answers are main's.** Lists page into `{items,count,total,truncated,hint}`, reads are indented JSON, mutations
   answer `{success,message,error}` with `isError` on failure, and a gate refusal is main's structured refusal with
-  its code, approval and next step (pointing at the console: decision 0.1).
+  its code, approval and next step (naming the console and `cerberus_approval_decide`, for whoever holds
+  `cerberus.approve`).
 - **Not served yet.** 54 tools are served; a tool whose backend has not landed answers `not available in this build (slice N)`;
   `internal/mcp.Pending()` lists them, and the list must be empty before phase A. The schedule tools answer that the
   scheduler is off (`cerberus.scheduler.enabled`).

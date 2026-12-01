@@ -55,6 +55,9 @@ type PipelineRequest struct {
 	Plan bool
 	// ConfirmedPlanHash runs a plan the caller confirmed.
 	ConfirmedPlanHash string
+	// BreakGlass is the caller breaking glass on the run (P3-5b); only a break-glass route sets
+	// it.
+	BreakGlass *gate.BreakGlassRequest
 }
 
 // pipelineSnapshot is the definition a run executes: the pipeline and the resources it
@@ -125,7 +128,7 @@ func (s *Service) RunPipeline(ctx context.Context, req PipelineRequest) (*Pipeli
 	args := map[string]any{"id": req.ID}
 	spec := gate.Spec{Connector: def.ID, Operation: pipeline.OpRun, Op: op, Known: known, Config: args,
 		Acknowledged: req.Acknowledged, Resources: pipelineTargetLookup(req.ID, read), ApprovalID: req.ApprovalID,
-		PlanOnly: req.Plan, DryRun: req.Plan, ConfirmedPlanHash: req.ConfirmedPlanHash}
+		PlanOnly: req.Plan, DryRun: req.Plan, ConfirmedPlanHash: req.ConfirmedPlanHash, BreakGlass: req.BreakGlass}
 	if req.Plan {
 		spec.ApprovalID, spec.ConfirmedPlanHash = "", ""
 	}

@@ -138,10 +138,9 @@ func unknownCommand(cmd *cobra.Command, args []string) error {
 	return errors.New(msg)
 }
 
-// guardKeyCreate refuses `cerberus identity key create` with a scope no machine credential may
-// hold (api.RefusedKeyScope), or a reserved name a live key already holds or with scopes beyond
-// read, operate and admin (api.RefusedKeyName): the offline path gets the same rules as the
-// HTTP one. app's database lists the live keys; it is started for key create (needsData).
+// guardKeyCreate refuses `cerberus identity key create` with a reserved name a live key already
+// holds (api.RefusedKeyName): the offline path gets the same rule as the HTTP one. Scopes are
+// not limited. app's database lists the live keys; it is started for key create (needsData).
 func guardKeyCreate(root *cobra.Command, app *module.App) {
 	create, _, err := root.Find([]string{"identity", "key", "create"})
 	if err != nil || create == nil || create.Name() != "create" {
@@ -149,12 +148,6 @@ func guardKeyCreate(root *cobra.Command, app *module.App) {
 	}
 	prev := create.PreRunE
 	create.PreRunE = func(cmd *cobra.Command, args []string) error {
-		scopes, _ := cmd.Flags().GetStringSlice("scope")
-		for _, s := range scopes {
-			if why := api.RefusedKeyScope(s); why != "" {
-				return errors.New(why)
-			}
-		}
 		name, _ := cmd.Flags().GetString("name")
 		var live []api.LiveKey
 		if st := database.From(app); st != nil && api.ReservedKeyName(name) {
@@ -163,7 +156,7 @@ func guardKeyCreate(root *cobra.Command, app *module.App) {
 				return err
 			}
 		}
-		if why := api.RefusedKeyName(name, scopes, live); why != "" {
+		if why := api.RefusedKeyName(name, live); why != "" {
 			return errors.New(why)
 		}
 		if prev != nil {

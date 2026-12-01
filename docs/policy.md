@@ -170,7 +170,8 @@ cerberus policy report --scope principal=agent,env=prod            # ...within o
     confirmation on your terminal, or out of band with a passkey. It also
     says whether that channel is ready. Out of band needs the daemon and an
     enrolled passkey outside a cool-down. An agent's terminal approval needs
-    the daemon to hold it. A rule asking for two approvers can't be met yet.
+    the daemon to hold it. A rule asking for two approvers can't be met by the
+    old build; the Substrate build enforces it (`approvers: N`, below).
     The report flags every decision that enforcing now would refuse with no
     way to approve.
   - `--scope` narrows the report to what one enforcement scope would cover,
@@ -380,6 +381,19 @@ Approving before reading is separate from this and already in place:
 
 ## Approvals
 
+> **Who approves, on the Substrate build: whoever holds the grant.** Deciding
+> an approval needs the `cerberus.approve` scope, held by any principal the
+> operator grants it to (the owner role holds every scope), on any surface:
+> the console's approvals page, `cerberus approvals approve|deny|revoke|ack-break-glass`,
+> the API, or the MCP tool `cerberus_approval_decide`. Whether a principal may
+> approve its own request is `cerberus.approvals.allow_self_approval` (default
+> `true`). A rule's approval with `approvers: N` waits for N distinct approving
+> identities, and one deny decides it. Passkeys are not used. The caller's kind
+> (person, agent) and surface choose default policy, never who may approve.
+> The full model, with recommended defaults, is in `docs/architecture.md`
+> (Authority and approvals). The passkey, same-surface and terminal-only rules
+> below describe the old build.
+
 Once enforcement is on for an operation, which you switch on scope by scope
 with `cerberus policy enforce` (below), an `approve` decision becomes an **approval request**. The
 daemon holds requests in `~/.cerberus/approvals/events.jsonl` (mode 0600,
@@ -406,8 +420,9 @@ cerberus approvals deny <id>
 cerberus approvals revoke <id>     # withdraw an approval before it is used
 ```
 
-These run only on an interactive terminal, never from a script or an agent.
-`approve` shows the request in full, and is confirmed by typing the target's
+On the old build these run only on an interactive terminal, never from a
+script or an agent; on the Substrate build they run with the CLI's key, which
+needs `cerberus.approve`. `approve` shows the request in full, and is confirmed by typing the target's
 name. The console's Approvals page does the same. The request shows:
 
 - who asked;
@@ -430,9 +445,11 @@ the requester said it was in chat. A view over 32 KiB is replaced by a note
 rather than cut, and the approval still binds the whole plan by its hash. An
 approval asked for before approvals stored their plan says so.
 
-The surface a request came from can never approve it. A request made over MCP
-is approved on the terminal or the console, and an MCP client never approves
-anything. Anyone can deny.
+On the old build, the surface a request came from can never approve it: a
+request made over MCP is approved on the terminal or the console, and an MCP
+client never approves anything. On the Substrate build, self-approval is
+compared by identity (the same user or API key), not surface, and is the
+operator's setting. Anyone who can decide can deny.
 
 The one exception is the passkey. An out-of-band approval, below, may be
 approved on the surface that asked for it, when the approval carries a
@@ -724,50 +741,45 @@ marks each active one with `!`, and every use carries
 
 ### Break glass
 
-> **The Substrate build does not serve break glass.** It needs a person at the
-> CLI, and under decision 0.1 (passkey approvals dropped) no caller of the new
-> build is one: an API key is an agent over `api`, local trust an agent over
-> `mcp_stdio`, and the console a person over `web`. `--break-glass` and
-> `--reason` are gone from the resource verbs, `connectors exec` and
-> `pipeline run`, and no route has a break-glass form. When policy asks for an
-> approval, the owner approves it on the console, signed in, and the same
-> command runs with `--approval <id>`. A break-glass use recorded by the old
-> build is acknowledged by the owner on the console
-> (`POST /api/approvals/{id}/ack-break-glass`); `cerberus approvals
-> ack-break-glass` is not served. The rest of this section describes the old
-> build (`docs/conversion-notes.md`, CLI verb parity).
-
-When policy asks for an approval you can't get in time, you can break glass
-on your own call:
+When policy asks for an approval you can't get in time, a caller holding
+`cerberus.approve` can break glass on its own call:
 
 ```bash
 cerberus resource stop <id> --ack --break-glass --reason "the incident needs it now"
 ```
 
-Cerberus shows the plan under a **BREAK GLASS** banner and asks you to type
-the target. The call then gets past the `approve`, whatever channel or number
+`--break-glass --reason` works on the resource verbs, `resource ensure-fresh`,
+`connectors exec` and `pipeline run`. Cerberus shows the plan under a **BREAK
+GLASS** banner and, on a terminal, asks you to type the target; with no
+terminal (an agent or a script) it uses the target the plan names. The call
+goes to its break-glass route (`…/break-glass`, with `break_glass: {reason,
+typed}` in the body) and gets past the `approve`, whatever channel or number
 of approvers it asked for. It **never gets past a `deny`**.
 
 Break glass requires all of these:
 
-- an interactive terminal;
-- a person at the CLI (not an agent, MCP or the console);
+- `cerberus.approve`, on any surface and any principal kind (a caller without
+  it is refused, naming the scope);
 - a reason;
-- the target typed;
-- a running daemon, which keeps its record.
+- the target typed as the plan names it;
+- the serving Cerberus, which keeps its record.
 
-On a prod, shared, not-ours or unlabeled target, a terminal isn't enough.
-The call asks for a passkey instead: approve it on the console, where it is
-labeled BREAK GLASS with its reason and plan, then run the command again with
-`--break-glass --approval <id>`.
+On a prod, shared, not-ours or unlabeled target, holding the scope isn't
+enough: the call asks for an out-of-band approval, labeled BREAK GLASS on the
+console with its reason and plan. A principal holding `cerberus.approve`
+approves it, then the same command runs with `--break-glass --approval <id>`.
+Breaking glass is self-approval, so with
+`cerberus.approvals.allow_self_approval: false` it is completed out of band
+like this on every target, approved by another principal.
 
 It is loud:
 
 - a `break_glass` audit record is written before the call's intent;
 - the operator gets a desktop notification;
 - the console header shows a red badge for a day;
-- `cerberus status` lists it until someone acknowledges it with
-  `cerberus approvals ack-break-glass <id>` on a terminal.
+- `cerberus status` lists it until a principal holding `cerberus.approve`
+  acknowledges it with `cerberus approvals ack-break-glass <id>` (or
+  `POST /api/approvals/{id}/ack-break-glass`, or on the console).
 
 Break glass is limited per target: by default 3 uses per rolling 24h, set in
 policy with `break_glass: {per_target: 3, window: 24h}` and changed with
@@ -908,6 +920,11 @@ Background work under a brake:
   restart is logged.
 - **Pipelines** don't run under either kind of brake.
 
+> **On the Substrate build** lifting a brake is an owner operation: a caller
+> holding `cerberus.approve` lifts directly, and any other caller gets
+> `approval_pending` and lifts with `--approval <id>` once a holder approved
+> it. MCP callers follow the same rule. The paragraph below is the old build.
+
 **Lifting is a person's act.** Run `cerberus lockdown --off` or
 `cerberus freeze --off <id>` on an interactive terminal, and type the phrase
 it asks for. An agent or an MCP client can never lift a brake. If a passkey is
@@ -946,6 +963,11 @@ Neither record lifts a brake on its own say-so:
   reporting the problems, noting that a reanchor acknowledged them.
 
 ### When an agent asks
+
+> **On the Substrate build** an agent approves only if its key holds
+> `cerberus.approve` (with `cerberus_approval_decide`); `next_step` says so,
+> and otherwise asks the operator. Leaving `cerberus.approve` off agent keys is
+> the recommended default. The rest of this section is the old build.
 
 An agent working through MCP can't approve anything. There is no MCP tool that
 decides an approval, and the daemon refuses a decision from an MCP client

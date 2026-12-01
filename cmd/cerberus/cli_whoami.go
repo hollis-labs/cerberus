@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	libauth "github.com/hollis-labs/libs/security/auth"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -17,16 +18,21 @@ import (
 // `cerberus whoami` (slice 7d): old's verb, flags and output shape (cmd_whoami.go on main) over
 // GET /api/whoami. Old classified the CLI itself, from its terminal and the CERBERUS_PRINCIPAL
 // marker, and showed the daemon's view beside it. Here the serving Cerberus classifies a call by
-// its credential: this CLI's key (cerberus-cli) is an agent via cli whatever its terminal
-// (decision 0.1), so the local classification says that, and the server's view adds what the
-// identity module verified, with the key's scopes.
+// its credential: this CLI's key (cerberus-cli) is an agent via cli whatever its terminal, so
+// the local classification says that, and the server's view adds what the identity module
+// verified, with the key's scopes and whether they let it approve. The kind is a policy label;
+// authority is the scopes (grant-based authority).
 
 // principalEnv is old's marker. It is shown, as old showed it; it no longer changes anything.
 const principalEnv = "CERBERUS_PRINCIPAL"
 
 // cliExplanation is why this CLI is classified as it is.
 const cliExplanation = "the serving Cerberus classifies a call by the key it is made with, and this CLI's key (" + api.CLIKeyName +
-	") is an agent via cli, whatever its terminal (decision 0.1); this is a label for default policy, never approval"
+	") is an agent via cli, whatever its terminal; the kind is a label for default policy, and what the key may do is its scopes"
+
+// whoamiLabelNote closes the text: main's "This is a label for default policy, never approval.",
+// which read as if the kind decided who approves; the scopes do.
+const whoamiLabelNote = "The classification is a label for default policy; what a caller may do, approving included, is its scopes."
 
 // cliClassification is old's local classification, in its JSON shape.
 type cliClassification struct {
@@ -43,6 +49,9 @@ type whoamiReport struct {
 	Daemon     *gate.Principal     `json:"daemon,omitempty"`
 	DaemonNote string              `json:"daemon_note,omitempty"`
 	Identity   *api.WhoAmIIdentity `json:"identity,omitempty"`
+	// CanApprove is whether the identity's scopes hold cerberus.approve: whether this caller
+	// may decide approvals (on any surface).
+	CanApprove *bool `json:"can_approve,omitempty"`
 	// Posture is the applied posture a call from here is evaluated under.
 	Posture policy.PostureSummary `json:"posture"`
 }
@@ -69,11 +78,11 @@ why, and what the serving Cerberus sees: the principal its gate records, the
 identity it verified, and that credential's scopes.
 
 The serving Cerberus classifies a call by its credential. This CLI calls with
-its API key (cerberus-cli), an agent via cli whatever its terminal; only the
-owner signed in to the console is a person (decision 0.1).
+its API key (cerberus-cli), an agent via cli whatever its terminal.
 
-The classification is a label that picks default policy. It is never
-approval, and nothing depends on it being unforgeable.`,
+The classification is a label that picks default policy; nothing depends on it
+being unforgeable. What a caller may do is its credential's scopes: deciding
+approvals needs cerberus.approve, which whoami reports.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := whoamiReport{Local: local()}
@@ -82,6 +91,8 @@ approval, and nothing depends on it being unforgeable.`,
 				var seen api.WhoAmI
 				if err = cl.get(cmd.Context(), "/whoami", &seen); err == nil {
 					out.Daemon, out.Identity, out.Posture = &seen.Principal, &seen.Identity, seen.Posture
+					can := libauth.Principal{Scopes: seen.Identity.Scopes}.HasScope(api.ScopeApprove)
+					out.CanApprove = &can
 				}
 			}
 			if err != nil {
@@ -130,6 +141,13 @@ func writeWhoami(w io.Writer, r whoamiReport) error {
 			}
 			_, err = fmt.Fprintf(w, "  identity: %s (%s%s), scopes: %s\n", r.Identity.ID, r.Identity.Kind, name, scopes)
 		}
+		if err == nil && r.CanApprove != nil {
+			can := "no: deciding approvals needs " + api.ScopeApprove
+			if *r.CanApprove {
+				can = "yes (" + api.ScopeApprove + ")"
+			}
+			_, err = fmt.Fprintf(w, "  can approve: %s\n", can)
+		}
 	case r.DaemonNote != "":
 		_, err = fmt.Fprintf(w, "The serving Cerberus's view: unavailable (%s)\n", r.DaemonNote)
 	}
@@ -140,7 +158,7 @@ func writeWhoami(w io.Writer, r whoamiReport) error {
 	if r.Posture.Global == "" {
 		posture = policy.PostureSecure
 	}
-	_, err = fmt.Fprintf(w, "Posture: %s\nThis is a label for default policy, never approval.\n", posture)
+	_, err = fmt.Fprintf(w, "Posture: %s\n%s\n", posture, whoamiLabelNote)
 	return err
 }
 

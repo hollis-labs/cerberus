@@ -37,8 +37,8 @@ import (
 // The plan form answers what old showed before its typed phrase, the phrase, and the snapshot
 // hash the change would apply; it changes nothing. The write names that hash (409 plan_stale when
 // the files no longer give it), acknowledged (old's phrase), and approval_id. A write is the
-// owner's (gate.ApplyOwnerPolicy): the owner on the console, or a key naming the owner's
-// out-of-band approval (409 approval_pending first); an MCP client is refused 428. Its record is
+// owner operation (gate.ApplyOwnerPolicy): a caller holding cerberus.approve applies directly, any
+// other caller names an out-of-band approval (409 approval_pending first). Its record is
 // old's: policy apply, effect admin, and for enforce an enforcement_changed record after.
 // A change the files cannot make (problems in them, unapplied edits, a snapshot mismatch, the
 // posture or enforcement declared in another file) is 409 policy_conflict with old's text.
@@ -370,9 +370,9 @@ func (s ReportScope) matches(rec audit.Record, rule string) bool {
 	return true
 }
 
-// ChannelReadiness is old's channel readiness. Passkeys are gone (decision 0.1): an approval is
-// met by the owner on the console, which the serving Cerberus, answering, holds; so both channels
-// are ready, and Keys is always 0.
+// ChannelReadiness is old's channel readiness. Passkeys are gone: an approval is met by any
+// principal holding cerberus.approve, on any surface, and the serving Cerberus, answering, holds
+// the pending approvals; so both channels are ready, and Keys is always 0.
 type ChannelReadiness struct {
 	Daemon    bool   `json:"daemon"`
 	OutOfBand bool   `json:"out_of_band"`
@@ -382,7 +382,7 @@ type ChannelReadiness struct {
 
 // consoleChannels is the readiness the serving Cerberus answers with.
 var consoleChannels = ChannelReadiness{Daemon: true, OutOfBand: true,
-	Note: "the owner approves on the console, signed in; the serving Cerberus holds the pending approvals"}
+	Note: "a principal holding cerberus.approve approves (CLI, console, API or MCP); the serving Cerberus holds the pending approvals"}
 
 // PolicyReport is old's report.
 type PolicyReport struct {
@@ -596,8 +596,10 @@ func recordedTarget(rec audit.Record) target.Target {
 		AdminFor: admin, Adhoc: rec.Target.Adhoc}
 }
 
-// readiness is old's, for the console: an approve is met by the owner on the console, so it is
-// always ready; more approvers than one cannot be met (one owner).
+// readiness is old's, for the console: an approve is met by a principal holding
+// cerberus.approve, so it is always ready. A rule asking for more approvers than one is enforced:
+// the approval is met out of band and stays pending until that many distinct identities holding
+// cerberus.approve approve it.
 func readiness(row ReportRow) (bool, string) {
 	switch {
 	case row.Now == string(policy.Allow):
@@ -605,11 +607,11 @@ func readiness(row ReportRow) (bool, string) {
 	case row.Now == string(policy.Deny):
 		return true, "nothing can: policy denies it"
 	case row.Approvers > 1:
-		return false, fmt.Sprintf("%d approvers: fails closed, as only the owner approves (decision 0.1)", row.Approvers)
+		return true, fmt.Sprintf("out-of-band approval by %d distinct principals holding cerberus.approve (the requester counts only when cerberus.approvals.allow_self_approval is on)", row.Approvers)
 	case row.Channel == approval.ChannelOutOfBand:
-		return true, "out-of-band approval by the owner on the console"
+		return true, "out-of-band approval by a principal holding cerberus.approve"
 	default:
-		return true, "the owner's approval on the console"
+		return true, "an approval by a principal holding cerberus.approve"
 	}
 }
 
@@ -664,8 +666,9 @@ func egressSummary(recs []audit.Record, o reportOptions) []EgressRow {
 }
 
 // HostWideRow is one host-wide switch the global posture governs (section 13's table, old's
-// hostWide). Two rows say what this build does: the owner accepts a plugin review on the console
-// whatever the posture (decision 0.1: old's --yes is obsolete), and MCP over HTTP is /mcp on the
+// hostWide). Two rows say what this build does: a plugin review is accepted by a principal holding
+// cerberus.approve, or with their approval, whatever the posture (old's --yes is obsolete), and
+// MCP over HTTP is /mcp on the
 // serving Cerberus behind its guard (old's mcp-http --insecure-listen is gone).
 type HostWideRow struct {
 	Switch     string `json:"switch"`
@@ -676,7 +679,7 @@ type HostWideRow struct {
 
 // HostWide is the table.
 var HostWide = []HostWideRow{
-	{Switch: "plugin install", Secure: "the owner accepts the review on the console", Permissive: "the same: the owner accepts the review on the console (decision 0.1)", Live: true},
+	{Switch: "plugin install", Secure: "a principal holding cerberus.approve accepts the review, or approves its acceptance", Permissive: "the same: accepted by grant, never by posture", Live: true},
 	{Switch: "changed plugin", Secure: "refused until re-reviewed", Permissive: "loaded, with a warning and an audit record", Live: true},
 	{Switch: "MCP exposure of plugin operations", Secure: "only what connector-config.yaml exposes", Permissive: "every declared operation, narrowed by connector-config.yaml", Live: true},
 	{Switch: "MCP over HTTP", Secure: "/mcp on the serving Cerberus, behind its auth guard", Permissive: "the same: the posture does not open it", Live: true},
@@ -715,7 +718,7 @@ func (a *API) postureShow(w http.ResponseWriter, _ *http.Request) {
 }
 
 // PolicyChangeArgs are a write's form fields: the snapshot hash the plan showed, the
-// acknowledgment (old's typed phrase) and the owner's approval.
+// acknowledgment (old's typed phrase) and the approval, when the caller does not hold approve.
 type PolicyChangeArgs struct {
 	Hash         string `json:"hash,omitempty"`
 	Acknowledged bool   `json:"acknowledged,omitempty"`

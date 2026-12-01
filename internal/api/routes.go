@@ -39,10 +39,13 @@ const (
 	ScopeRead    = "cerberus.read"
 	ScopeOperate = "cerberus.operate"
 	ScopeAdmin   = "cerberus.admin"
-	// ScopeApprove is held only by the owner's console identity session (decision 0.1). The
-	// server refuses it on every API key, and the approve routes also refuse any caller that is
-	// not a signed-in person.
-	ScopeApprove = "cerberus.approve"
+	// ScopeApprove decides approvals and meets an owner operation's approval step. It is an
+	// ordinary grantable scope: any principal holding it (a person, an API key, a token, an MCP
+	// client) approves, on any surface.
+	ScopeApprove = gate.ApproveScope
+	// ScopeUse is what Substrate's identity roles grant (admin and member): it grants what
+	// cerberus.operate grants (UseImpliesOperate).
+	ScopeUse = "cerberus.use"
 )
 
 // Scopes are the scopes a route may require.
@@ -84,6 +87,11 @@ func Validate(routes []Route) error {
 
 // Options build an API.
 type Options struct {
+	// KeyCreator answers the user who created an API key ("user:<id>"), or "" when none did
+	// (a key minted offline): the identity a token minted from the key is attributed to, which
+	// the token itself does not carry. Nil resolves nothing beyond what the key's own principal
+	// names (libauth Principal.Parent).
+	KeyCreator KeyCreator
 	// Resources lists the registry's resources, read fresh.
 	Resources Resources
 	// Observer reports runtime state; nil is NoObserver.
@@ -185,7 +193,7 @@ func (a *API) RegisterScopes(t *libauth.ScopeTable) {
 func (a *API) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, rt := range a.routes {
-		mux.Handle(rt.Method+" "+rt.Pattern, legacyVersion(stampMCPStdio(rt.Handler)))
+		mux.Handle(rt.Method+" "+rt.Pattern, legacyVersion(stampMCPStdio(a.stampKeyCreator(rt.Handler))))
 	}
 	return mux
 }
@@ -203,10 +211,17 @@ func (a *API) table() []Route {
 		{http.MethodGet, "/api/resources/{id}/logs", ScopeRead, a.logs},
 	}
 	for _, v := range mutationVerbs {
-		rs = append(rs, Route{http.MethodPost, "/api/resources/{id}/" + v, ScopeOperate, a.mutate(v)})
+		rs = append(rs,
+			Route{http.MethodPost, "/api/resources/{id}/" + v, ScopeOperate, a.mutate(v, false)},
+			// The old socket's break-glass form of the verb (P3-5b): the same body plus
+			// break_glass {reason, typed}. The route's scope is the verb's; the gate lets only a
+			// caller holding cerberus.approve break glass, past an approve and never a deny.
+			Route{http.MethodPost, "/api/resources/{id}/" + v + breakGlassForm, ScopeOperate, a.mutate(v, true)},
+		)
 	}
 	rs = append(rs,
-		Route{http.MethodPost, "/api/resources/{id}/remove", ScopeAdmin, a.mutate("remove")},
+		Route{http.MethodPost, "/api/resources/{id}/remove", ScopeAdmin, a.mutate("remove", false)},
+		Route{http.MethodPost, "/api/resources/{id}/remove" + breakGlassForm, ScopeAdmin, a.mutate("remove", true)},
 		// `cerberus deploy record` (main ran it in-process): the record of a deploy Cerberus did
 		// not run, written by the serving Cerberus on its audit chain.
 		Route{http.MethodPost, "/api/deploys/record", ScopeOperate, a.deployRecord},
@@ -234,17 +249,17 @@ func (a *API) table() []Route {
 	rs = append(rs, a.hostActionRoutes()...)
 	rs = append(rs, a.fleetRoutes()...)
 	rs = append(rs,
-		// Approvals (the old socket's /approvals routes): anyone who may read sees them; only the
-		// owner signed in to the console decides, revokes or acknowledges one (decision 0.1).
+		// Approvals (the old socket's /approvals routes): anyone who may read sees them; any
+		// principal holding cerberus.approve decides, revokes or acknowledges one, on any surface.
 		Route{http.MethodGet, "/api/approvals", ScopeRead, a.approvalList},
 		Route{http.MethodGet, "/api/approvals/{id}", ScopeRead, a.approvalGet},
-		Route{http.MethodPost, "/api/approvals/{id}/decide", ScopeApprove, personOnly(a.approvalDecide)},
-		Route{http.MethodPost, "/api/approvals/{id}/revoke", ScopeApprove, personOnly(a.approvalRevoke)},
-		Route{http.MethodPost, "/api/approvals/{id}/ack-break-glass", ScopeApprove, personOnly(a.approvalAckBreakGlass)},
+		Route{http.MethodPost, "/api/approvals/{id}/decide", ScopeApprove, a.approvalDecide},
+		Route{http.MethodPost, "/api/approvals/{id}/revoke", ScopeApprove, a.approvalRevoke},
+		Route{http.MethodPost, "/api/approvals/{id}/ack-break-glass", ScopeApprove, a.approvalAckBreakGlass},
 		// The brakes (the old socket's /brakes routes): anyone who may read sees them; engaging,
-		// lifting and resetting need cerberus.admin, and the gate decides the rest as the old
-		// daemon did (brakes.go): engaging is open, a lift needs a person and the owner's console
-		// approval, a reset a person and the typed phrase.
+		// lifting and resetting need cerberus.admin, and the gate decides the rest (brakes.go):
+		// engaging is open; a lift or a reset is an owner operation, met by a caller holding
+		// cerberus.approve or with an approval a principal holding it decided.
 		Route{http.MethodGet, "/api/brakes", ScopeRead, a.brakesGet},
 		Route{http.MethodPost, "/api/brakes/lockdown", ScopeAdmin, a.brakeLockdown},
 		Route{http.MethodPost, "/api/brakes/lockdown/lift", ScopeAdmin, a.brakeLiftLockdown},
@@ -506,7 +521,7 @@ func logPath(home string, d config.ResourceDef, sp localconn.ProcessSpec, stream
 // body is JSON or empty (an empty body carries no acknowledgment), at most 1 MiB, unknown
 // fields ignored. The lane answers a refusal before the run with its status and code, and
 // every run, failed or not, with 200 and the OpResult.
-func (a *API) mutate(verb string) http.HandlerFunc {
+func (a *API) mutate(verb string, breakGlass bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if a.o.Mutator == nil {
@@ -514,7 +529,7 @@ func (a *API) mutate(verb string) http.HandlerFunc {
 				"this Cerberus is in observe mode, so it refused %s of %q: the old Cerberus still supervises the workloads and runs every change", verb, id), nil)
 			return
 		}
-		req, err := decodeMutation(r.Body, verb, id)
+		req, err := decodeMutation(r.Body, verb, id, breakGlass)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, "invalid_args", err.Error(), nil)
 			return
@@ -536,14 +551,15 @@ func (a *API) mutate(verb string) http.HandlerFunc {
 	}
 }
 
-// decodeMutation is the old socket's decodeMutationOptions for the plain route: a
-// confirmed_plan_hash in the body is ignored there, since only a confirm route sets it.
+// decodeMutation is the old socket's decodeMutationOptions: a confirmed_plan_hash in the body
+// is ignored, since only a confirm route sets it, and break_glass is read only on a break-glass
+// route (breakGlass), where it must carry a reason.
 //
 // ops_id, workstream_id and task (main #129) are body fields although an older server ignores
 // them (AGENTS.md: a field that restricts or binds a mutation must not be ignorable): they
 // neither restrict nor bind anything. They only annotate the audit records and the Ops post, so
 // an older server that drops them runs exactly the operation asked for, posted as unlinked.
-func decodeMutation(body io.Reader, verb, id string) (supervise.Request, error) {
+func decodeMutation(body io.Reader, verb, id string, breakGlass bool) (supervise.Request, error) {
 	req := supervise.Request{Verb: verb, ID: id}
 	var data []byte
 	if body != nil {
@@ -553,19 +569,30 @@ func decodeMutation(body io.Reader, verb, id string) (supervise.Request, error) 
 		}
 	}
 	if len(data) == 0 {
+		if breakGlass {
+			return req, errBreakGlassWithoutReason
+		}
 		return req, nil
 	}
 	var opts struct {
-		Acknowledged              bool   `json:"acknowledged"`
-		InstallAfterBuildOverride *bool  `json:"install_after_build_override"`
-		ApprovalID                string `json:"approval_id"`
-		Plan                      bool   `json:"plan"`
-		OpsID                     string `json:"ops_id"`
-		WorkstreamID              string `json:"workstream_id"`
-		Task                      string `json:"task"`
+		Acknowledged              bool                    `json:"acknowledged"`
+		InstallAfterBuildOverride *bool                   `json:"install_after_build_override"`
+		ApprovalID                string                  `json:"approval_id"`
+		Plan                      bool                    `json:"plan"`
+		OpsID                     string                  `json:"ops_id"`
+		WorkstreamID              string                  `json:"workstream_id"`
+		Task                      string                  `json:"task"`
+		BreakGlass                *gate.BreakGlassRequest `json:"break_glass"`
 	}
 	if err := json.Unmarshal(data, &opts); err != nil {
 		return req, fmt.Errorf("decode mutation body: %w", err)
+	}
+	if breakGlass {
+		bg, err := breakGlassOf(opts.BreakGlass)
+		if err != nil {
+			return req, err
+		}
+		req.BreakGlass = bg
 	}
 	req.Acknowledged, req.InstallAfterBuildOverride, req.ApprovalID, req.Plan =
 		opts.Acknowledged, opts.InstallAfterBuildOverride, opts.ApprovalID, opts.Plan
@@ -600,26 +627,11 @@ func unknownAction(w http.ResponseWriter, r *http.Request) {
 	apierr.Write(w, http.StatusNotFound, "not_found", fmt.Sprintf("unknown resource action %q", r.PathValue("action")), nil)
 }
 
-// personOnly refuses any caller that is not a signed-in person in a console session: an API
-// key, a token minted from one, and a local-trust principal all get 403 user_required, the
-// identity module's answer for person-only routes. The guard has already checked the scope.
-func personOnly(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		p, ok := libauth.FromContext(r.Context())
-		_, viaMCP := mcpCallerFrom(r.Context())
-		// An MCP tool call is an agent's whoever sent it, even a console session on /mcp.
-		if !ok || !IsConsolePerson(p) || viaMCP {
-			apierr.Write(w, http.StatusForbidden, "user_required", "this needs the owner signed in to the console", nil)
-			return
-		}
-		next(w, r)
-	}
-}
-
-// IsConsolePerson reports whether p is a signed-in person in a console session, the only kind of
-// caller allowed to approve: the identity module's session principal (kind "user", a session
-// id), never a token minted from it at /api/token (which carries a token id or a parent, even
-// when it still names the person), an API key, or local trust.
+// IsConsolePerson reports whether p is a signed-in person in a console session: the identity
+// module's session principal (kind "user", a session id), never a token minted from it at
+// /api/token (which carries a token id or a parent, even when it still names the person), an API
+// key, or local trust. It labels the caller (human via web, for default policy and interactive
+// confirmations); it never decides authority, which is scopes.
 func IsConsolePerson(p libauth.Principal) bool {
 	return p.Verified && p.Kind == "user" && strings.HasPrefix(p.ID, "user:") && p.SessionID != "" &&
 		p.TokenID == "" && p.Parent == ""

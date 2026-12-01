@@ -18,31 +18,18 @@ import (
 // the pending one the first attempt asked for is taken), decided and
 // consumed in that one call.
 //
-// It is the same surface confirming its own call, which the out-of-band
-// rule (checkDecider) forbids, so it is a separate rule and never reaches
-// DecideAs: only tty_confirm approvals, only a human at the CLI, and only
-// for the exact plan. The human/cli label is self-reported (P2-1), so an
-// agent driving a pty could claim it: tty_confirm is a floor against an
-// agent that follows the rules, not a boundary (CERB-GAP-857,
-// CERB-GAP-862). Out of band (P3-4) is the boundary.
+// It is the caller confirming its own call, so it never reaches DecideAs:
+// only tty_confirm approvals, and only for the exact plan.
 
-// canConfirmOnCall is who may confirm their own call: a human at the CLI,
-// or a human in a signed-in console session (P3-3b). The console marks the
-// session on its principal only after requireSession has checked the
-// cookie, so a web caller without a session id, such as a socket POST that
-// only claims to be the console, cannot confirm. Both labels are
-// self-reported over the socket (CERB-GAP-862): a floor, not a boundary.
-func canConfirmOnCall(p audit.Principal) bool {
-	if p.Kind != string(PrincipalHuman) {
-		return false
-	}
-	switch p.Via {
-	case ViaCLI:
-		return true
-	case ViaWeb:
-		return p.Session != ""
-	}
-	return false
+// canConfirmOnCall is who may confirm their own call: a principal holding
+// cerberus.approve, which could approve the request itself; its kind (a
+// person on the console or at a terminal, a key) does not matter. A caller
+// without approve, a person included, has the approval decided by a principal
+// holding it. Confirming on the call is self-approval, so with
+// cerberus.approvals.allow_self_approval false (allowSelf) nobody confirms on
+// the call, and the approval is decided by another principal.
+func canConfirmOnCall(p audit.Principal, allowSelf bool) bool {
+	return allowSelf && CanApprove(p)
 }
 
 // ConfirmSurface is the Surface a decision made by confirming on the call
@@ -88,9 +75,13 @@ func (g *Gate) confirmOnCall(ctx context.Context, call *Call, spec Spec, req pol
 		return g.requestApproval(ctx, call, spec, req, res)
 	}
 	p := call.intent.Principal
-	if !canConfirmOnCall(p) {
+	if !canConfirmOnCall(p, broker.AllowsSelfApproval()) {
+		if !broker.AllowsSelfApproval() {
+			return codedError(args, CodeApprovalRequired,
+				redact.Guidance("confirming on the call is self-approval, which is off (cerberus.approvals.allow_self_approval: false); run it without the confirmation to ask for an approval another principal holding %s decides", ApproveScope))
+		}
 		return codedError(args, CodeApprovalRequired,
-			redact.Guidance("confirming on the call is for a person at their own terminal or a signed-in console session, and this caller is %s over %s; the approval has to be decided with `cerberus approvals approve` instead", p.Kind, p.Via))
+			redact.Guidance("confirming on the call needs %s, which this caller (%s over %s) does not hold; the approval has to be decided by a principal holding it (`cerberus approvals approve`) instead", ApproveScope, p.Kind, p.Via))
 	}
 	snap, err := confirmedPlan(ctx, spec)
 	if err != nil {
@@ -113,7 +104,7 @@ func (g *Gate) confirmOnCall(ctx context.Context, call *Call, spec Spec, req pol
 				redact.Guidance("there is no approval %s to confirm; run the command again to ask for one", spec.ApprovalID))
 		case got.Channel != approval.ChannelTTYConfirm:
 			return codedError(args, CodeApprovalRequired,
-				redact.Guidance("approval %s must be met %s and cannot be confirmed on the call; %s, signed in as the owner", got.ID, got.Channel, ApproveWith(got)))
+				redact.Guidance("approval %s must be met %s and cannot be confirmed on the call; %s", got.ID, got.Channel, ApproveWith(got)))
 		case got.Status != approval.Pending:
 			return codedError(args, CodeApprovalRequired,
 				redact.Guidance("approval %s is %s, not pending, so there is nothing to confirm; run the command again to ask again", got.ID, got.Status))
@@ -131,7 +122,7 @@ func (g *Gate) confirmOnCall(ctx context.Context, call *Call, spec Spec, req pol
 		return consumeRefusal(args, a.ID, a, err)
 	}
 	spec.ApprovalID = a.ID
-	return g.consumeApproval(ctx, call, spec, channel == approval.ChannelOutOfBand)
+	return g.consumeApproval(ctx, call, spec, channel == approval.ChannelOutOfBand, 0)
 }
 
 // confirmInProcess is confirming on the call with no daemon (D3): nothing

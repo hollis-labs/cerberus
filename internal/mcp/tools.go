@@ -29,6 +29,7 @@ const (
 	scopeRead    = api.ScopeRead
 	scopeOperate = api.ScopeOperate
 	scopeAdmin   = api.ScopeAdmin
+	scopeApprove = api.ScopeApprove
 )
 
 // handler is a tool's work: args in, an answer out.
@@ -53,6 +54,8 @@ func scopeOf(d Def) string {
 		return scopeOperate
 	case "cerberus_lockdown":
 		return scopeAdmin // the /api/brakes/lockdown route's scope
+	case ApprovalDecideTool:
+		return scopeApprove // the /api/approvals/{id}/decide route's scope
 	case "cerberus_host_start", "cerberus_host_stop", "cerberus_host_restart":
 		return scopeOperate // lifecycle, as the action routes
 	case "cerberus_ssh_status", "cerberus_docker_ps", "cerberus_docker_logs":
@@ -89,6 +92,7 @@ var handlers = map[string]handler{
 	"cerberus_host_monitor":     hostMonitor,
 	"cerberus_host_events":      hostEvents,
 	"cerberus_approval_wait":    approvalWait,
+	ApprovalDecideTool:          approvalDecide,
 	"cerberus_lockdown":         lockdown,
 }
 
@@ -330,7 +334,8 @@ wait:
 func waitNextStep(id, status string) error {
 	switch status {
 	case "pending":
-		return redact.Guidance("still pending; call cerberus_approval_wait again with id %s to keep waiting, or remind your operator to decide it on the Cerberus console", id)
+		return redact.Guidance("still pending; call cerberus_approval_wait again with id %s to keep waiting, or remind your operator to decide it on the Cerberus console. "+
+			"Any principal holding cerberus.approve may decide it: this client too, with cerberus_approval_decide, if its key holds that scope, the person you work for asked you to, and self-approval is allowed", id)
 	case "approved":
 		return redact.Guidance("approved: retry the call that asked for it, with the same arguments and approval_id %s. It can be used once", id)
 	case "denied":
@@ -359,7 +364,7 @@ func lockdown(ctx context.Context, b Backend, args map[string]any) (any, error) 
 		return nil, err
 	}
 	return lockdownResult{Success: true, Brakes: out.State,
-		NextStep: "Cerberus is in lockdown: only plain reads run. Tell your operator why; the owner lifts it on the Cerberus console."}, nil
+		NextStep: "Cerberus is in lockdown: only plain reads run. Tell your operator why; lifting it needs cerberus.approve, or an approval decided by a principal holding it, so leave that to them."}, nil
 }
 
 func withQuery(path string, q url.Values) string {

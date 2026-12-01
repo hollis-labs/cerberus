@@ -107,13 +107,16 @@ sysop escapes with `url.PathEscape` (`main.go:5381`).
 | tachyon | `cerberus.read`, `cerberus.operate`, `cerberus.admin` | L1 to L9. It keeps `remove` (L8) for parity (director, 2026-11-14); narrowing the key is a post-adoption step (`docs/conversion-notes.md`) |
 | tether sysop | `cerberus.read`, `cerberus.operate` | L3, L7 (`status`, `reload`, `apply`, `deploy`) |
 
-No client key holds `cerberus.approve`; the server refuses it on any key (decision 0.1).
+Neither client key is given `cerberus.approve`: neither client decides approvals. The scope is grantable to any key
+(plan decision 0.1, revision 12); leaving it off these keys is the recommended default, not a server rule.
 
 ## 5. Not in the set
 
-- `/ping`, `/whoami`, `/hosts/{name}` and the `/hosts/_…` routes; the plan, confirm and break-glass forms of the
-  mutations; streaming (`X-Cerberus-Progress`). No current caller uses them. The console uses its own routes
-  (`console-api-contract.md`).
+- `/ping`, `/whoami`, `/hosts/{name}` and the `/hosts/_…` routes; the plan and confirm forms of the mutations;
+  streaming (`X-Cerberus-Progress`). No current caller uses them. The console uses its own routes
+  (`console-api-contract.md`). The break-glass form (`POST /api/resources/{id}/{verb}/break-glass`, with
+  `break_glass: {reason, typed}`) is served for the CLI's `--break-glass` (a caller holding `cerberus.approve`); it
+  is not a legacy route, and neither client calls it.
 
   *Note (slice 7d, CW-20261115-0089):* the CLI's own routes now serve `whoami` (`GET /api/whoami`, the caller as
   the gate and the identity module see it, not old's body), the audit lane, policy and posture, and data access
@@ -157,8 +160,9 @@ No client key holds `cerberus.approve`; the server refuses it on any key (decisi
 4. Paths in L3 to L6 (`log_path`, `install_root`, `artifact_path`, unit paths) are unchanged, because the install
    root is adopted in place.
 5. `details.approval.approve_with` on an `approval_pending` refusal now reads
-   `approve it on the console: /approvals?id=<id>` instead of `cerberus approvals approve <id>`, a verb the new
-   build does not carry (decision 0.1: the owner decides on the console). The field and its type are unchanged.
+   ``a principal holding cerberus.approve approves it: `cerberus approvals approve <id>`, or on the console:
+   /approvals?id=<id>`` (revision 12; under decision 0.1 it named the console only). The field and its type are
+   unchanged.
 
    *Note (slice 7d, CW-20261115-0089):* the link is the console contract's deep link `/approvals?id=<id>`
    (console-api-contract.md section 4); slices 7b and 7c wrote `/approvals/<id>`, a page the console does not

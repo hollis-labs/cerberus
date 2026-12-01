@@ -20,12 +20,11 @@ import (
 // semantics and records: audit.Prune's intent before anything is removed and its outcome after,
 // audit.Reanchor's chain_reanchored record, which moves the anchor.
 //
-// Both are the owner's (decision 0.1, as the brake lift and secrets set): the typed phrase is
-// the acknowledgment, then the owner signed in on the console, or an out-of-band approval the
-// owner decided on the console, bound to exactly what is removed or acknowledged. An MCP client
-// is refused and asks for nothing. Neither passes the brakes or policy, as on main: they are the
-// chain's own maintenance, and a lockdown must not stop the owner from reanchoring the chain a
-// lift waits on.
+// Both are owner operations (as the brake lift and secrets set): the typed phrase is the
+// acknowledgment, then a caller holding cerberus.approve, or an out-of-band approval a principal
+// holding it decided, bound to exactly what is removed or acknowledged, on any surface. Neither
+// passes the brakes or policy, as on main: they are the chain's own maintenance, and a lockdown
+// must not stop the operator from reanchoring the chain a lift waits on.
 
 // Audit lane names, as the records and the approvals carry them.
 const (
@@ -49,7 +48,7 @@ type AuditPrunePlan struct {
 	Files  []string `json:"files"`
 }
 
-// AuditPruneResult is what a prune removed, and what authorized it ("console" or
+// AuditPruneResult is what a prune removed, and what authorized it ("grant:<digest>" or
 // "approval:<id>"). Nothing pruned is old's "nothing to prune", not an error.
 type AuditPruneResult struct {
 	AuditPrunePlan
@@ -113,7 +112,7 @@ func (g *Gate) AuditPrunePlan(before time.Time) (AuditPrunePlan, error) {
 }
 
 // PruneAudit removes the month files the plan lists, on the gate's own sink, once acknowledged
-// and authorized by the owner (auditOwnerProof).
+// and authorized as an owner operation (auditOwnerProof).
 func (g *Gate) PruneAudit(ctx context.Context, args AuditPruneArgs) (AuditPruneResult, error) {
 	plan, err := g.AuditPrunePlan(args.Before)
 	if err != nil {
@@ -173,7 +172,7 @@ func reanchorBinding(plan AuditReanchorPlan) map[string]string {
 }
 
 // ReanchorAudit writes the chain_reanchored record on the gate's own sink, once acknowledged and
-// authorized by the owner (auditOwnerProof). A chain that vouches for its tail has nothing to
+// authorized as an owner operation (auditOwnerProof). A chain that vouches for its tail has nothing to
 // reanchor, which is old's answer, not an error.
 func (g *Gate) ReanchorAudit(ctx context.Context, args AuditReanchorArgs) (AuditReanchorResult, error) {
 	plan, err := g.AuditReanchorPlan()
@@ -199,20 +198,17 @@ func (g *Gate) ReanchorAudit(ctx context.Context, args AuditReanchorArgs) (Audit
 }
 
 // auditOwnerProof is what authorizes a write to the chain: the acknowledgment (old's typed
-// phrase), then the owner. The owner signed in on the console writes directly; any other caller
-// but an MCP client names the owner's out-of-band approval, asked for when none is named, bound
-// to the target and the digest of what is written. An MCP client is refused and asks for nothing.
+// phrase), then the owner-operation step (OwnerApproval): a caller holding cerberus.approve
+// writes directly; any other caller names an out-of-band approval a principal holding it
+// decided, asked for when none is named, bound to the target and the digest of what is written.
 func (g *Gate) auditOwnerProof(ctx context.Context, operation string, t audit.Target, args map[string]string, acknowledged bool, approvalID, what, ackWhat string) (string, error) {
 	if !acknowledged {
 		return "", codedError(opArgs{Connector: AuditConnector, Operation: operation}, CodeAckRequired,
 			redact.Guidance("%s changes the audit chain, so it needs an acknowledgment (\"acknowledged\": true: the typed phrase at the CLI, before %s); nothing was written", what, ackWhat))
 	}
-	if ConsolePerson(ctx) && approvalID == "" {
-		return "console", nil
-	}
 	return g.OwnerApproval(ctx, OwnerApprovalRequest{Connector: AuditConnector, Operation: operation, Target: t,
 		ArgsDigest: g.sink.Digest(args), ApprovalID: approvalID, What: what,
-		Rule: "audit." + operation, Reason: "the audit chain is pruned and reanchored by the owner on the console"})
+		Rule: "audit." + operation, Reason: "the audit chain is pruned and reanchored by a holder of " + ApproveScope + " or with their approval"})
 }
 
 func joinNames(names []string) string { return strings.Join(names, ",") }

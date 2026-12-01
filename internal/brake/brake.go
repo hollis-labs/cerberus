@@ -245,9 +245,10 @@ type Event struct {
 	Suspension *Suspension      `json:"suspension,omitempty"`
 	ID         string           `json:"id,omitempty"`
 	By         *audit.Principal `json:"by,omitempty"`
-	// Proof is how a lift was authorized: "passkey:<approval id>", "tty"
-	// where no passkey is enrolled, or "typed" for a suspension reset. A
-	// lift or reset without one is not applied (M1).
+	// Proof is how a lift or reset was authorized: "grant:<digest>" (a
+	// caller holding cerberus.approve), "approval:<id>", or the old
+	// build's "passkey:<approval id>", "tty" and "typed". A lift or reset
+	// without one is not applied (M1).
 	Proof string `json:"proof,omitempty"`
 	// Restored marks an engage written back from the audit log, for a
 	// brake the log holds and the store had lost (Store.Restore).

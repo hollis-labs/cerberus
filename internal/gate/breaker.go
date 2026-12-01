@@ -158,13 +158,15 @@ func (g *Gate) suspensionRefusal(ctx context.Context, spec Spec, effect contract
 		return nil
 	}
 	return codedError(opArgs{Connector: spec.Connector, Operation: spec.Operation}, CodeSessionSuspended,
-		redact.Guidance("this session is SUSPENDED by the circuit breaker since %s, after %d policy denials in %s, so %s %s did not run; only plain reads do. Stop and ask your operator: a person resets it with `cerberus breaker reset %s`",
+		redact.Guidance("this session is SUSPENDED by the circuit breaker since %s, after %d policy denials in %s, so %s %s did not run; only plain reads do. Stop and ask your operator: it is reset with `cerberus breaker reset %s`, by a principal holding cerberus.approve or with their approval",
 			x.TrippedAt.Local().Format(time.RFC3339), x.Denials, x.Window, spec.Connector, spec.Operation, x.ID))
 }
 
-// ResetSuspension ends a suspension. A person does it, from the CLI or the
-// console, typing "reset <id>"; the daemon checks the phrase, so no
-// surface can skip it.
+// ResetSuspension ends a suspension, an owner operation (OwnerApproval): a
+// caller holding cerberus.approve resets it directly, any other caller names an
+// approval such a principal decided. A person on the console also types
+// "reset <id>" first, the old build's confirmation; it is a confirmation, not
+// the authority.
 func (g *Gate) ResetSuspension(ctx context.Context, id, typed, approvalID string) (brake.State, error) {
 	sink, store, err := g.brakeStore()
 	if err != nil {
@@ -178,22 +180,13 @@ func (g *Gate) ResetSuspension(ctx context.Context, id, typed, approvalID string
 	args := opArgs{Connector: "brake", Operation: "reset_suspension"}
 	target := audit.Target{Kind: "brake.suspension", Fields: map[string]string{"id": id, "caller": x.Key}}
 	p := principalFor(ctx, Spec{})
-	proof := "typed"
-	switch {
-	case strings.HasPrefix(p.Via, "mcp"):
+	if ConsolePerson(ctx) && approvalID == "" && strings.TrimSpace(typed) != "reset "+id {
 		return cur, codedError(args, CodeApprovalRequired,
-			redact.Guidance("a suspended session is not reset by an MCP client (this caller is %s over %s): %s", p.Kind, p.Via, errOwnerPaths))
-	case p.Kind == string(PrincipalHuman) && approvalID == "":
-		// A person resets it by typing the phrase, as in the old build.
-		if strings.TrimSpace(typed) != "reset "+id {
-			return cur, codedError(args, CodeApprovalRequired,
-				redact.Guidance("type %q to reset it; nothing was reset", "reset "+id))
-		}
-	default:
-		// Anyone else (an operator's key at the CLI) resets it with the owner's approval.
-		if proof, err = g.ownerApproval(ctx, args, target, id, approvalID, "resetting suspension "+id); err != nil {
-			return cur, err
-		}
+			redact.Guidance("type %q to reset it; nothing was reset", "reset "+id))
+	}
+	proof, err := g.ownerApproval(ctx, args, target, id, approvalID, "resetting suspension "+id)
+	if err != nil {
+		return cur, err
 	}
 	if err = liftUntrusted(sink, "reset_suspension"); err != nil {
 		return cur, err
@@ -203,10 +196,7 @@ func (g *Gate) ResetSuspension(ctx context.Context, id, typed, approvalID string
 		return st, err
 	}
 	g.denials.clear(x.Key)
-	note := "SESSION RESET: " + x.Key + " (" + id + ")"
-	if strings.HasPrefix(proof, "approval:") {
-		note += " (" + proof + ")"
-	}
+	note := "SESSION RESET: " + x.Key + " (" + id + ") (" + proof + ")"
 	return st, g.recordBrakes(ctx, sink, "reset_suspension", note, st, target)
 }
 

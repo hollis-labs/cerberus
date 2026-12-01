@@ -30,6 +30,9 @@ type GrantCheck struct {
 	// RequireOutOfBand is policy as it reads now asking for out of band: a
 	// grant met on a terminal no longer covers the call.
 	RequireOutOfBand bool
+	// RequireApprovers is how many distinct approvers policy as it reads
+	// now asks for: a grant approved by fewer is not used.
+	RequireApprovers int
 }
 
 // covers reports whether a grant covers a call, and why not.
@@ -45,6 +48,8 @@ func (a Approval) covers(c GrantCheck) error {
 		return ErrOtherPrincipal
 	case c.RequireOutOfBand && a.Channel != ChannelOutOfBand:
 		return ErrWeakerChannel
+	case c.RequireApprovers > a.ApprovedBy():
+		return ErrTooFewApprovers
 	}
 	return nil
 }
@@ -93,16 +98,8 @@ func (s *Store) use(a *Approval, view Approval, check GrantCheck, verifier Prese
 	if err := a.covers(check); err != nil {
 		return view, err
 	}
-	if a.Channel == ChannelOutOfBand {
-		if verifier == nil {
-			verifier = NoPresence{}
-		}
-		if a.Decision == nil {
-			return view, ErrNoPresence
-		}
-		if err := verifier.Verify(*a, *a.Decision); err != nil {
-			return view, err
-		}
+	if err := checkApproves(a, verifier, check.RequireApprovers); err != nil {
+		return view, err
 	}
 	if err := s.append(Event{Type: EventUsed, ApprovalID: a.ID, OperationID: check.OperationID}); err != nil {
 		return Approval{}, err

@@ -144,11 +144,12 @@ func TestClientRulesAndTheBreakerAreKeyedPerChannel(t *testing.T) {
 	if c, body := direct(t, a, cliKey, "", "POST", "/api/resources/web/stop", `{"acknowledged":true}`); strings.Contains(body, "session_suspended") || c == http.StatusLocked {
 		t.Fatalf("the CLI after the MCP caller's suspension: %d %s", c, body)
 	}
-	// Approving is never an MCP caller's, even if the session behind /mcp is the owner's.
+	// Approving is a grant, not a surface: an owner session through /mcp holding approve reaches
+	// the broker (here, an approval that does not exist: 404), it is not refused as MCP.
 	owner := libauth.WithPrincipal(context.Background(), libauth.Principal{Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", Scopes: []string{"*"}})
 	err := cmcp.MuxBackend{Handler: a.Mux()}.Do(owner, http.MethodPost, "/approvals/apr_x/decide", map[string]any{"approve": true}, nil)
 	var r *cmcp.Refusal
-	if !errors.As(err, &r) || r.Status != 403 || r.Code != "user_required" {
+	if !errors.As(err, &r) || r.Status != 404 || r.Code != "not_found" {
 		t.Fatalf("an owner session through /mcp approving: %v", err)
 	}
 }

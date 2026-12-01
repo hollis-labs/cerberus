@@ -155,9 +155,12 @@ func TestBreakerSeedsFromTheAuditLog(t *testing.T) {
 	}
 }
 
-// A person resets a suspension by typing the phrase; an agent cannot, and
-// a wrong phrase resets nothing.
-func TestBreakerResetIsAPersonsAct(t *testing.T) {
+// Resetting a suspension is an owner operation: a caller without
+// cerberus.approve cannot reset it on its own (here, with no daemon holding
+// approvals, nothing at all), a person on the console types the phrase as a
+// confirmation (a wrong phrase resets nothing) and, holding approve, resets
+// it; a key holding approve resets one directly.
+func TestBreakerResetIsAnOwnerOperation(t *testing.T) {
 	store := withBrakes(t)
 	sink := audit.NewMemory()
 	_, x, err := store.Suspend("agent|mcp_stdio|session:s1", audit.Principal{Kind: "agent", Via: ViaMCPStdio, Session: "s1"}, 3, "10m")
@@ -165,21 +168,28 @@ func TestBreakerResetIsAPersonsAct(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := callerAs(agentSession, SurfaceSocket)
-	if _, err = ResetSuspension(agent, sink, store, x.ID, "reset "+x.ID); connectorErrorCode(err) != CodeApprovalRequired {
+	if _, err = ResetSuspension(agent, sink, store, x.ID, "reset "+x.ID); connectorErrorCode(err) != CodeApprovalPending || !strings.Contains(err.Error(), ApproveScope) {
 		t.Fatalf("an agent resetting: %v", err)
 	}
-	human := callerAs(confirmHuman, SurfaceSocket)
-	if _, err = ResetSuspension(human, sink, store, x.ID, "yes"); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), "reset "+x.ID) {
+	owner := asOwner()
+	if _, err = ResetSuspension(owner, sink, store, x.ID, "yes"); connectorErrorCode(err) != CodeApprovalRequired || !strings.Contains(err.Error(), "reset "+x.ID) {
 		t.Fatalf("a wrong phrase: %v", err)
 	}
 	if len(suspensions(store)) != 1 {
 		t.Fatal("a refused reset reset it")
 	}
-	st, err := ResetSuspension(human, sink, store, x.ID, "reset "+x.ID)
+	st, err := ResetSuspension(owner, sink, store, x.ID, "reset "+x.ID)
 	if err != nil || len(st.Suspensions) != 0 {
 		t.Fatalf("reset: %v", err)
 	}
-	if _, err = ResetSuspension(human, sink, store, x.ID, "reset "+x.ID); err == nil {
+	if _, err = ResetSuspension(owner, sink, store, x.ID, "reset "+x.ID); err == nil {
 		t.Fatal("a second reset of the same suspension")
+	}
+	_, y, err := store.Suspend("agent|api|session:key:k9", audit.Principal{Kind: "agent", Via: "api", Session: "key:k9"}, 3, "10m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err = ResetSuspension(asKey("k_ops", "cerberus.admin", ApproveScope), sink, store, y.ID, ""); err != nil || len(st.Suspensions) != 0 {
+		t.Fatalf("a key holding approve resetting: %v", err)
 	}
 }

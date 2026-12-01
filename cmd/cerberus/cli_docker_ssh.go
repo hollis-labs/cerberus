@@ -27,8 +27,8 @@ import (
 // Old ran docker's ad-hoc targets (--host, --context, -f) in its own process, because the
 // socket refused them. This build has no in-process connector path: they are sent, and the admin
 // lane refuses them, recorded (a compose file is code execution on whichever daemon runs it).
-// Where policy asks for an approval, the owner approves it on the console, and the same command
-// with --approval <id> runs it.
+// Where policy asks for an approval, a holder of cerberus.approve approves it, and the same
+// command with --approval <id> runs it.
 
 // connectorOp runs one operation over the admin lane and answers its data.
 func connectorOp(cmd *cobra.Command, client func() (*apiClient, error), args admin.OperationArgs) (json.RawMessage, error) {

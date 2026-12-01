@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -266,50 +265,9 @@ func TestLegacyVersionHeaderAndObserveMode(t *testing.T) {
 	}
 }
 
-// Approving needs a signed-in person in a console session: an API key, a token minted from one,
-// a person without a session, and a local-trust principal all get 403 user_required, even when
-// they hold the scope (the guard has already checked it).
-func TestApproveIsPersonOnly(t *testing.T) {
-	h := newTestAPI(t, "").Mux()
-	for _, action := range []string{"decide", "revoke", "ack-break-glass"} {
-		t.Run(action, func(t *testing.T) { approveIsPersonOnly(t, h, action) })
-	}
-}
-
-func approveIsPersonOnly(t *testing.T, h http.Handler, action string) {
-	post := func(p *libauth.Principal) (int, string) {
-		req := httptest.NewRequest("POST", "/api/approvals/a1/"+action, bytes.NewReader([]byte(`{}`)))
-		if p != nil {
-			req = req.WithContext(libauth.WithPrincipal(req.Context(), *p))
-		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		return rec.Code, rec.Body.String()
-	}
-	all := []string{"*"}
-	for name, p := range map[string]*libauth.Principal{
-		"no principal":                  nil,
-		"api key holding *":             {Verified: true, ID: "key:k1", Kind: libauth.KindService, Scopes: all},
-		"token minted from a key":       {Verified: true, ID: "key:k1", Kind: libauth.KindService, Scopes: all, TokenID: "t1", Parent: "key:k1"},
-		"local trust":                   {Verified: true, ID: "local:operator", Kind: libauth.KindOperator, Scopes: all},
-		"person without a session":      {Verified: true, ID: "user:u1", Kind: "user", Scopes: all},
-		"token minted from the session": {Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", TokenID: "tok_1", Scopes: all},
-		"token with a parent":           {Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", Parent: "user:u1", Scopes: all},
-		"session principal, wrong kind": {Verified: true, ID: "user:u1", Kind: libauth.KindOperator, SessionID: "s1", Scopes: all},
-		"unverified person in session":  {ID: "user:u1", SessionID: "s1", Scopes: all},
-	} {
-		if code, body := post(p); code != 403 || !strings.Contains(body, `"code":"user_required"`) {
-			t.Errorf("%s: %d %s, want 403 user_required", name, code, body)
-		}
-	}
-	owner := &libauth.Principal{Verified: true, ID: "user:u1", Kind: "user", SessionID: "s1", Scopes: all}
-	if code, body := post(owner); code != 503 || !strings.Contains(body, `"code":"approvals_unavailable"`) {
-		t.Errorf("owner in a console session: %d %s, want to reach the handler (503 without a broker, as in observe mode)", code, body)
-	}
-}
-
-// No machine credential may be minted holding approve, directly or through a wildcard.
-func TestKeyGuardRefusesApproveOnKeys(t *testing.T) {
+// A key is minted with the scopes asked for, cerberus.approve and the wildcards covering it
+// included: the key guard passes the body through unchanged.
+func TestKeyGuardLetsAnyScopeBeGranted(t *testing.T) {
 	reached := false
 	h := KeyGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = true
@@ -317,30 +275,21 @@ func TestKeyGuardRefusesApproveOnKeys(t *testing.T) {
 		_, _ = w.Write(b)
 	}), nil)
 	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes", "/api/identity/me/keys"} {
-		for _, scopes := range []string{`["*"]`, `["cerberus.*"]`, `["cerberus.read","cerberus.approve"]`, `[" cerberus.approve "]`} {
+		for _, scopes := range []string{`["*"]`, `["cerberus.*"]`, `["cerberus.read","cerberus.approve"]`, `["cerberus.read","cerberus.operate","cerberus.admin"]`} {
 			reached = false
-			req := httptest.NewRequest("POST", path, strings.NewReader(`{"name":"k","scopes":`+scopes+`}`))
+			body := `{"name":"k","scopes":` + scopes + `}`
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != 403 || reached || !strings.Contains(rec.Body.String(), `"code":"scope_not_grantable"`) {
-				t.Errorf("POST %s %s = %d reached=%v %s", path, scopes, rec.Code, reached, rec.Body.String())
+			h.ServeHTTP(rec, httptest.NewRequest("POST", path, strings.NewReader(body)))
+			if !reached || rec.Body.String() != body {
+				t.Errorf("POST %s %s: reached=%v body=%q (the body must pass through unchanged)", path, scopes, reached, rec.Body.String())
 			}
-		}
-		reached = false
-		body := `{"name":"k","scopes":["cerberus.read","cerberus.operate","cerberus.admin"]}`
-		req := httptest.NewRequest("POST", path, strings.NewReader(body))
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if !reached || rec.Body.String() != body {
-			t.Errorf("POST %s with grantable scopes: reached=%v body=%q (the body must pass through unchanged)", path, reached, rec.Body.String())
 		}
 	}
 }
 
 // The key names that set the channel (cerberus-cli via cli, cerberus-mcp via mcp_stdio) are
-// reserved: a second live key with one is refused naming the live key, as is a reserved-name
-// key holding a scope beyond read, operate and admin; another name, or a reserved one no live
-// key holds, passes.
+// reserved: a second live key with one is refused naming the live key; another name, or a
+// reserved one no live key holds, passes, whatever scopes it holds (the name limits none).
 func TestKeyGuardReservesChannelKeyNames(t *testing.T) {
 	live := []LiveKey{{ID: "k_cli1", Name: CLIKeyName}, {ID: "k_other", Name: "reader"}}
 	reached := false
@@ -356,10 +305,8 @@ func TestKeyGuardReservesChannelKeyNames(t *testing.T) {
 	}
 	for _, path := range []string{"/api/identity/keys", "/api/identity/pairing-codes", "/api/identity/me/keys"} {
 		for body, want := range map[string]string{
-			`{"name":"cerberus-cli","scopes":["cerberus.read"]}`:                        "k_cli1",
-			`{"name":" cerberus-cli ","scopes":["cerberus.read"]}`:                      "k_cli1",
-			`{"name":"cerberus-mcp","scopes":["cerberus.read","identity.admin"]}`:       `not \"identity.admin\"`,
-			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","x"]}`: `not \"x\"`,
+			`{"name":"cerberus-cli","scopes":["cerberus.read"]}`:                      "k_cli1",
+			`{"name":" cerberus-cli ","scopes":["cerberus.read","cerberus.approve"]}`: "k_cli1",
 		} {
 			rec := post(path, body)
 			if rec.Code != 409 || reached || !strings.Contains(rec.Body.String(), `"code":"key_name_reserved"`) || !strings.Contains(rec.Body.String(), want) {
@@ -368,6 +315,7 @@ func TestKeyGuardReservesChannelKeyNames(t *testing.T) {
 		}
 		for _, body := range []string{
 			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.operate","cerberus.admin"]}`,
+			`{"name":"cerberus-mcp","scopes":["cerberus.read","cerberus.approve","identity.admin"]}`,
 			`{"name":"reader","scopes":["cerberus.read"]}`,
 			`{"name":"cerberus-cli-2","scopes":["cerberus.read","identity.admin"]}`,
 		} {

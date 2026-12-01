@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hollis-labs/cerberus/internal/domain"
+	"github.com/hollis-labs/cerberus/internal/gate"
 	"github.com/hollis-labs/cerberus/internal/pipeline"
 	"github.com/hollis-labs/cerberus/internal/redact"
 	"github.com/hollis-labs/cerberus/internal/supervise"
@@ -20,9 +21,10 @@ import (
 // The pipeline verbs on the CLI: main's `pipeline list|show|plan|run` (cmd_pipeline.go), with
 // main's flags and output, over slice 8b's GET /api/pipelines, GET /api/pipelines/{id} and POST
 // /api/pipelines/{id}/run with the CLI's key. A run needs cerberus.operate and passes the gate;
-// a policy approval is the owner's on the console (approval_pending, then --approval <id>).
-// Main's terminal confirm (tty_confirm) and --break-glass need a person at the CLI, which no
-// API key is (decision 0.1), so they are not carried, as for the resource verbs.
+// a policy approval is decided by a holder of cerberus.approve (approval_pending, then
+// --approval <id>). A caller holding cerberus.approve can break glass with --break-glass
+// --reason, on run/break-glass (cli_breakglass.go). Main's terminal confirm (tty_confirm) is not
+// carried, as for the resource verbs.
 
 // pipelineClient is what the pipeline verbs ask the serving Cerberus.
 type pipelineClient interface {
@@ -46,7 +48,7 @@ func (h httpPipelines) GetPipeline(ctx context.Context, id string) (*supervise.P
 
 func (h httpPipelines) RunPipeline(ctx context.Context, id string, body mutationBody) (*supervise.PipelineRunResult, error) {
 	var res supervise.PipelineRunResult
-	if err := h.cl.post(ctx, "/pipelines/"+url.PathEscape(id)+"/run", body, &res); err != nil {
+	if err := h.cl.post(ctx, mutationPath("/pipelines/"+url.PathEscape(id)+"/run", body), body, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -95,6 +97,7 @@ Subcommands:
 
 	var ack bool
 	var approval string
+	var bg breakGlassFlags
 	run := &cobra.Command{
 		Use:   "run <pipeline-id>",
 		Short: "Run a pipeline",
@@ -105,12 +108,17 @@ Subcommands:
 			if err != nil {
 				return err
 			}
-			return runPipelineCommand(cmd.Context(), p, args[0], cmd.OutOrStdout(), mutationBody{Acknowledged: ack, ApprovalID: approval})
+			body := mutationBody{Acknowledged: ack, ApprovalID: approval}
+			if body, err = pipelineBreakGlass(cmd.Context(), p, args[0], cmd.InOrStdin(), cmd.ErrOrStderr(), body, bg); err != nil {
+				return pendingHint(err, approval)
+			}
+			return runPipelineCommand(cmd.Context(), p, args[0], cmd.OutOrStdout(), body)
 		},
 	}
 	// A run is exec: a stage can be a shell action (Decision 11).
 	run.Flags().BoolVar(&ack, "ack", false, "acknowledge the run; a pipeline stage can run shell commands, so every run requires it")
 	run.Flags().StringVar(&approval, "approval", "", "run under this approved approval id")
+	bg.register(run)
 
 	var planAck bool
 	plan := &cobra.Command{
@@ -166,6 +174,36 @@ dry run, and runs nothing.`,
 	}
 	group.AddCommand(list, plan, run, show)
 	return group
+}
+
+// pipelineBreakGlass is body breaking glass on the run, when f asks for it: the run's plan is
+// fetched and shown on errOut, and the target typed on in.
+func pipelineBreakGlass(ctx context.Context, p pipelineClient, id string, in io.Reader, errOut io.Writer, body mutationBody, f breakGlassFlags) (mutationBody, error) {
+	if !f.on {
+		return body, nil
+	}
+	if err := f.check(); err != nil {
+		return body, err
+	}
+	planBody := body
+	planBody.Plan, planBody.ApprovalID, planBody.BreakGlass = true, "", nil
+	shown, err := p.RunPipeline(ctx, id, planBody)
+	if err != nil {
+		return body, err
+	}
+	if shown != nil && shown.Plan == nil && shown.Error != "" {
+		return body, errors.New(shown.Error)
+	}
+	var plan *gate.ConnectorPlan
+	if shown != nil {
+		plan = shown.Plan
+	}
+	typed, err := breakGlassTyped(in, errOut, plan, f)
+	if err != nil {
+		return body, err
+	}
+	body.BreakGlass = &gate.BreakGlassRequest{Reason: f.reason, Typed: typed}
+	return body, nil
 }
 
 func printPipelineList(out io.Writer, list []supervise.PipelineInfo) error {

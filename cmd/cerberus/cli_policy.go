@@ -21,22 +21,25 @@ import (
 // (cmd_policy.go, cmd_policy_enforce.go, policy_report.go and cmd_posture.go on main) over the
 // policy routes, so the serving Cerberus, which holds the policy and the audit log, reads and
 // applies them. The writes ask what old asked on a terminal: the change, then the typed phrase,
-// which is the acknowledgment. They are the owner's (decision 0.1): from this CLI the first run
-// asks for the owner's approval and prints its id; the owner approves it on the console; then
-// the same command with --approval <id> applies exactly the change approved, without the phrase.
+// which is the acknowledgment. They need cerberus.approve or an approval decided by a holder of it: a
+// key holding cerberus.approve applies directly; otherwise the first run asks for the approval
+// and prints its id, a holder of cerberus.approve approves it, and the same command with
+// --approval <id> applies exactly the change approved, without the phrase.
 
 var (
-	errPolicyApplyNotInteractive   = errors.New("policy apply runs only from an interactive terminal, where it shows the decisions that change and asks you to type a confirmation; run it from a terminal, not a script or an agent, or, once the owner has approved it on the console, with --approval <id>")
-	errPolicyEnforceNotInteractive = errors.New("policy enforce runs only from an interactive terminal, where it shows what enforcing changes and asks you to type a confirmation; run it from a terminal, not a script or an agent, or, once the owner has approved it on the console, with --approval <id>")
-	errPostureNotInteractive       = errors.New("the posture is changed only from an interactive terminal, where the change is shown and you type a confirmation; run `cerberus posture set` in your terminal, not from a script or an agent, or, once the owner has approved it on the console, with --approval <id>")
+	errPolicyApplyNotInteractive   = errors.New("policy apply runs only from an interactive terminal, where it shows the decisions that change and asks you to type a confirmation; run it from a terminal, not a script or an agent, or, once a holder of cerberus.approve has approved it, with --approval <id>")
+	errPolicyEnforceNotInteractive = errors.New("policy enforce runs only from an interactive terminal, where it shows what enforcing changes and asks you to type a confirmation; run it from a terminal, not a script or an agent, or, once a holder of cerberus.approve has approved it, with --approval <id>")
+	errPostureNotInteractive       = errors.New("the posture is changed only from an interactive terminal, where the change is shown and you type a confirmation; run `cerberus posture set` in your terminal, not from a script or an agent, or, once a holder of cerberus.approve has approved it, with --approval <id>")
 )
 
-const ownerPolicyNote = `
+const approvePolicyNote = `
 
-Changing policy is the owner's: on the console, signed in; or from this CLI,
-where the first run asks for the owner's approval and prints its id, and the
-same command with --approval <id> applies exactly that change once the owner
-has approved it on the console.`
+Changing policy needs cerberus.approve, or an approval decided by a holder of
+it: on the console, or from this CLI. A key holding cerberus.approve applies it
+directly; otherwise the first run asks for the approval and prints its id, and
+the same command with --approval <id> applies exactly that change once a holder
+of cerberus.approve has approved it ('cerberus approvals approve <id>', or on
+the console).`
 
 func policyCommands(client func() (*apiClient, error), isTerminal func() bool) []*cobra.Command {
 	group := &cobra.Command{
@@ -98,7 +101,7 @@ automation — and applies only when you type the confirmation.
 
 The snapshot is written to applied.yaml with its hash in applied.sha256, and
 the apply is recorded in the audit log. A snapshot that later fails its hash
-check is not used: the baseline decides until you apply again.` + ownerPolicyNote,
+check is not used: the baseline decides until you apply again.` + approvePolicyNote,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runPolicyChange(cmd, client, isTerminal, errPolicyApplyNotInteractive, "/policy/apply", &api.PolicyChangeArgs{ApprovalID: applyApproval}, nil,
@@ -115,7 +118,7 @@ check is not used: the baseline decides until you apply again.` + ownerPolicyNot
 				})
 		},
 	}
-	apply.Flags().StringVar(&applyApproval, "approval", "", "apply under this approval, once the owner has approved it on the console")
+	apply.Flags().StringVar(&applyApproval, "approval", "", "apply under this approval, once a holder of cerberus.approve has approved it")
 
 	var enf api.PolicyEnforceArgs
 	enforce := &cobra.Command{
@@ -140,7 +143,7 @@ It shows the report for the scope over --since, the would-blocks that would now
 be refused with no channel to approve them, and the enforcement before and
 after, and applies on a typed confirmation through the same snapshot path as
 ` + "`cerberus policy apply`" + `. The change is recorded in the audit log
-(enforcement_changed).` + ownerPolicyNote,
+(enforcement_changed).` + approvePolicyNote,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if (enf.Scope == "") == !enf.All {
@@ -169,7 +172,7 @@ after, and applies on a typed confirmation through the same snapshot path as
 	enforce.Flags().BoolVar(&enf.All, "all", false, "enforce everything (mode: enforce)")
 	enforce.Flags().BoolVar(&enf.Off, "off", false, "return the scope, or with --all the mode, to shadow")
 	enforce.Flags().DurationVar(&enf.Since, "since", 7*24*time.Hour, "the shadow data to show for the scope")
-	enforce.Flags().StringVar(&enf.ApprovalID, "approval", "", "apply under this approval, once the owner has approved it on the console")
+	enforce.Flags().StringVar(&enf.ApprovalID, "approval", "", "apply under this approval, once a holder of cerberus.approve has approved it")
 
 	var rf struct{ since, until, scope, output string }
 	report := &cobra.Command{
@@ -186,8 +189,9 @@ the rule that decided, the principal kind and the target, most frequent first,
 with the operations in each.
 
 For each group it names the approval that would be needed and its channel
-(tty_confirm or out_of_band). The owner approves either on the console, so both
-are ready while the serving Cerberus runs; a rule asking for more than one
+(tty_confirm or out_of_band). Any principal holding cerberus.approve decides
+either, on the console or with 'cerberus approvals approve', so both are ready
+while the serving Cerberus runs; a rule asking for more than one
 approver cannot be met, and a deny cannot be approved.
 
 --scope narrows the report to what an enforcement scope would cover, as
@@ -321,7 +325,7 @@ else. For example:
   cerberus posture set secure --scope id=payments-db  # keep one target strict
 
 A rule with the same scope is replaced. It shows the host-wide switches and the
-sampled policy decisions that change, and applies on a typed confirmation.` + ownerPolicyNote,
+sampled policy decisions that change, and applies on a typed confirmation.` + approvePolicyNote,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, a []string) error {
 			if a[0] != policy.PostureSecure && a[0] != policy.PosturePermissive {
@@ -339,7 +343,7 @@ sampled policy decisions that change, and applies on a typed confirmation.` + ow
 	}
 	for c, args := range map[*cobra.Command]*api.PostureChangeArgs{set: &setArgs, reset: &resetArgs} {
 		c.Flags().StringArrayVar(&args.Scope, "scope", nil, "a posture rule's scope, as key=value (repeatable)")
-		c.Flags().StringVar(&args.ApprovalID, "approval", "", "apply under this approval, once the owner has approved it on the console")
+		c.Flags().StringVar(&args.ApprovalID, "approval", "", "apply under this approval, once a holder of cerberus.approve has approved it")
 	}
 	group.AddCommand(show, set, reset)
 	return group
@@ -347,7 +351,7 @@ sampled policy decisions that change, and applies on a typed confirmation.` + ow
 
 // runPolicyChange is a write as old ran it: the change shown (the plan form), the typed phrase
 // on a terminal, then the write with the hash shown and the acknowledgment. With --approval the
-// phrase is not asked again: the owner approved exactly this change. body is the request (args
+// phrase is not asked again: a holder of cerberus.approve approved exactly this change. body is the request (args
 // embedded in it), or nil for args alone.
 func runPolicyChange(cmd *cobra.Command, client func() (*apiClient, error), isTerminal func() bool, notInteractive error, path string,
 	args *api.PolicyChangeArgs, body any, show func(io.Writer, api.PolicyChange), prompt, mismatch string, done func(io.Writer, api.PolicyApplied) error) error {
@@ -374,7 +378,7 @@ func runPolicyChange(cmd *cobra.Command, client func() (*apiClient, error), isTe
 	}
 	show(out, ch)
 	if approvalID != "" {
-		_, _ = fmt.Fprintf(out, "Approved by the owner as %s.\n", approvalID)
+		_, _ = fmt.Fprintf(out, "Approved as %s.\n", approvalID)
 	} else {
 		typed, aerr := askPhrase(cmd, fmt.Sprintf(prompt, ch.Phrase))
 		if aerr != nil {
@@ -391,7 +395,7 @@ func runPolicyChange(cmd *cobra.Command, client func() (*apiClient, error), isTe
 		return perr
 	}
 	if err != nil {
-		return ownerOnlyHint(err, cl, "policy is changed")
+		return approveGrantHint(err, cl, "changing policy")
 	}
 	return done(out, res)
 }
@@ -632,13 +636,13 @@ func orDashPolicy(s string) string {
 	return s
 }
 
-// writeChannels is old's line, for the console: the owner approves either channel there.
+// writeChannels is old's line: any principal holding cerberus.approve decides either channel.
 func writeChannels(w io.Writer, rep api.PolicyReport) {
-	oob := "out_of_band ready (the owner approves on the console)"
+	oob := "out_of_band ready (a holder of cerberus.approve approves)"
 	if !rep.Channels.OutOfBand {
 		oob = "out_of_band NOT READY: " + rep.Channels.Note
 	}
-	held := "tty_confirm ready: the serving Cerberus holds pending approvals for the owner to decide on the console"
+	held := "tty_confirm ready: the serving Cerberus holds pending approvals for a holder of cerberus.approve to decide"
 	if !rep.Channels.Daemon {
 		held = "tty_confirm NOT READY: nothing holds a pending approval"
 	}

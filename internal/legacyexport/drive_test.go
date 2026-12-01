@@ -92,8 +92,10 @@ func driveNewActivity(t testing.TB, dataDir, dbPath string) activity {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := gate.WithPrincipal(gate.BeginRequest(ctx, gate.SurfaceWeb), gate.WebSessionPrincipal("sess_owner"))
-	a, err = broker.DecideAs(owner, a.ID, gate.ApprovalDecisionArgs{Approve: true, Reason: "rehearsal"}, gate.OwnerSession{ConsolePerson: true, SessionID: "sess_owner"})
+	ownerSession := gate.WebSessionPrincipal("sess_owner")
+	ownerSession.Subject, ownerSession.AuthMethod, ownerSession.Scopes = "user:u_owner", "session", []string{"*"}
+	owner := gate.WithPrincipal(gate.BeginRequest(ctx, gate.SurfaceWeb), ownerSession)
+	a, err = broker.DecideAs(owner, a.ID, gate.ApprovalDecisionArgs{Approve: true, Reason: "rehearsal"})
 	if err != nil || a.Status != approval.Approved {
 		t.Fatalf("the owner's approve: %+v %v", a, err)
 	}

@@ -58,18 +58,23 @@ func (a *API) pipelineGet(w http.ResponseWriter, r *http.Request) {
 	writeScoped(GateContext(r.Context()), w, out)
 }
 
-func (a *API) pipelineRun(w http.ResponseWriter, r *http.Request) {
+func (a *API) pipelineRun(breakGlass bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { a.runPipeline(w, r, breakGlass) }
+}
+
+func (a *API) runPipeline(w http.ResponseWriter, r *http.Request, breakGlass bool) {
 	if !a.pipelinesOrUnavailable(w) {
 		return
 	}
 	id := r.PathValue("id")
-	m, err := decodeMutation(r.Body, "run", id)
+	m, err := decodeMutation(r.Body, "run", id, breakGlass)
 	if err != nil {
 		apierr.Write(w, http.StatusBadRequest, "invalid_args", err.Error(), nil)
 		return
 	}
 	ctx := GateContext(r.Context())
-	out, err := a.o.Pipelines.RunPipeline(ctx, supervise.PipelineRequest{ID: id, Acknowledged: m.Acknowledged, ApprovalID: m.ApprovalID, Plan: m.Plan})
+	out, err := a.o.Pipelines.RunPipeline(ctx, supervise.PipelineRequest{ID: id, Acknowledged: m.Acknowledged, ApprovalID: m.ApprovalID, Plan: m.Plan,
+		BreakGlass: m.BreakGlass})
 	if err != nil {
 		var refusal *supervise.Refusal
 		if errors.As(err, &refusal) {
@@ -86,6 +91,8 @@ func (a *API) pipelineRoutes() []Route {
 	return []Route{
 		{http.MethodGet, "/api/pipelines", ScopeRead, a.pipelineList},
 		{http.MethodGet, "/api/pipelines/{id}", ScopeRead, a.pipelineGet},
-		{http.MethodPost, "/api/pipelines/{id}/run", ScopeOperate, a.pipelineRun},
+		{http.MethodPost, "/api/pipelines/{id}/run", ScopeOperate, a.pipelineRun(false)},
+		// The old socket's run/break-glass: the run's body plus break_glass {reason, typed}.
+		{http.MethodPost, "/api/pipelines/{id}/run" + breakGlassForm, ScopeOperate, a.pipelineRun(true)},
 	}
 }

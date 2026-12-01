@@ -8,13 +8,15 @@ import (
 	"time"
 
 	"github.com/hollis-labs/cerberus/internal/approval"
+	"github.com/hollis-labs/cerberus/internal/audit"
 	"github.com/hollis-labs/cerberus/internal/redact"
 )
 
 // ApprovalDecisionArgs is a decision on a pending approval, as a surface
 // sends it: approve or deny, and a reason. The old build also carried a
-// passkey assertion here; an out-of-band approve now counts by who decided
-// it (OwnerSession), which no request body can claim.
+// passkey assertion here; an approve now counts by who decided it (a
+// principal holding ApproveScope, sealed with its identity), which no
+// request body can claim.
 type ApprovalDecisionArgs struct {
 	Approve bool   `json:"approve"`
 	Reason  string `json:"reason,omitempty"`
@@ -27,73 +29,71 @@ type ApprovalRevokeArgs struct {
 
 // The refusals of a decision, as Guidance: every word is Cerberus's own.
 var (
-	errMCPNeverApproves = redact.Guidance("an MCP client never approves: the one who asks cannot approve (I5). Approve it on the console's approvals page")
-	errApproverNotHuman = redact.Guidance("only a human approves, and this caller is classified as an agent; approve it from an interactive terminal or the console")
-	errSelfApproval     = redact.Guidance("the approval must come from a different surface than the request (I5): it was asked for through this one. Approve it on a terminal or on the console, whichever the request did not come from")
-	errUnknownSurface   = redact.Guidance("this caller's surface is unknown, so it cannot be told apart from the requester's; approve it from an interactive terminal or the console")
+	errNoApproveScope = redact.Guidance("approving needs the %s scope, which this caller does not hold; a principal holding it approves (`cerberus approvals approve <id>`, the console's approvals page, or the MCP tool), or the operator grants it", ApproveScope)
+	errSelfApproval   = redact.Guidance("self-approval is off (cerberus.approvals.allow_self_approval: false), and this approval was asked for by the same identity; another principal holding %s approves it", ApproveScope)
 )
 
-// checkDecider is the no-self-approval rule (section 5, I5): an approve comes
-// from a human, on a surface other than the one the request came through,
-// and never from an MCP client. A deny is always allowed — refusing is
-// never the dangerous direction. For an out-of-band approval these labels
-// are not enough on their own: they are self-reported, so the approval also
-// has to carry the owner-session verification the broker checks
-// (OwnerSessionVerifier), whatever the kind label says.
-//
-// The one exception to "another surface" is the owner's console session
-// (I5; in the old build, the passkey, decided by the operator 2026-09-30):
-// an out-of-band approve made by the owner signed in to the console may come
-// from the surface that asked. The signed-in session is what an agent
-// driving that surface does not hold; the broker verifies it before the
-// decision counts. It is never for tty_confirm, never without the session,
-// and never over MCP. A lifted brake is this case, not a rule of its own.
-func checkDecider(a approval.Approval, d approval.Decision) error {
+// checkDecider is who may approve: a principal holding ApproveScope, on any
+// surface, whatever its kind label. With self-approval off
+// (cerberus.approvals.allow_self_approval: false) it is also not the
+// identity that asked (the same user or the same API key). A deny is always
+// allowed — refusing is never the dangerous direction. For an out-of-band
+// approval the decision also carries the grant proof and seal the broker
+// verifies (GrantVerifier).
+func (b *Broker) checkDecider(a approval.Approval, d approval.Decision) error {
 	if !d.Approve {
 		return nil
 	}
-	via := d.By.Via
-	switch {
-	case strings.HasPrefix(via, "mcp"):
-		return errMCPNeverApproves
-	case via == "" || via == ViaUnknown:
-		return errUnknownSurface
-	case d.By.Kind != string(PrincipalHuman):
-		return errApproverNotHuman
-	case via == a.Principal.Via && !ownerOnTheSameSurface(a, d):
+	if !CanApprove(d.By) {
+		return errNoApproveScope
+	}
+	if !b.AllowsSelfApproval() && requestedBy(a.Principal, d.By) {
 		return errSelfApproval
 	}
 	return nil
 }
 
-// ownerOnTheSameSurface is an approve checkDecider lets through from the
-// requester's own surface: out of band, made by the owner's console session.
-// The caller has already refused MCP and anyone not human.
-func ownerOnTheSameSurface(a approval.Approval, d approval.Decision) bool {
-	return a.Channel == approval.ChannelOutOfBand && validOwnerSessionProof(d.KeyFingerprint)
+// requestedBy reports whether decider is the identity that asked for an approval: the
+// requester itself, or the caller automation asked for it on behalf of (a pipeline run's
+// starter, Principal.OnBehalfOfSubject). An approval asked for before callers carried their
+// identity has none: its recorded session (a key's id, or a console session) stands in, as
+// approval.SameRequester lets that session use it, so its requester is not another approver.
+func requestedBy(requester, decider audit.Principal) bool {
+	if SameIdentity(requester, decider) {
+		return true
+	}
+	if starter := strings.TrimSpace(requester.OnBehalfOfSubject); starter != "" && starter == identityOf(decider) {
+		return true
+	}
+	if identityOf(requester) == "" && requester.OnBehalfOfSubject == "" && requester.Issuer == "" {
+		if session := strings.TrimSpace(requester.Session); session != "" {
+			return session == decider.Session || session == strings.TrimSpace(decider.Subject)
+		}
+	}
+	return false
 }
 
 // DecideAs records a decision made by the caller behind ctx: its principal
-// is the decider, and the no-self-approval rule is checked before the
-// store's own checks (pending, not expired, and for out of band the
-// owner-session verification). owner is what the HTTP layer knows about the
-// decider: only a decider it established as the owner signed in to the
-// console gets the owner-session proof an out-of-band approve needs.
-func (b *Broker) DecideAs(ctx context.Context, id string, args ApprovalDecisionArgs, owner OwnerSession) (approval.Approval, error) {
+// is the decider (with its identity and scopes, as the HTTP layer
+// authenticated them), checked by checkDecider before the store's own
+// checks (pending, not expired, and for out of band the grant
+// verification). An approve carries the grant proof of the decider's
+// identity and its seal.
+func (b *Broker) DecideAs(ctx context.Context, id string, args ApprovalDecisionArgs) (approval.Approval, error) {
 	a, ok := b.store.Get(id)
 	if !ok {
 		return approval.Approval{}, approval.ErrNotFound
 	}
 	d := approval.Decision{Approve: args.Approve, By: principalFor(ctx, Spec{}), Reason: args.Reason}
 	d.Surface = d.By.Via
-	if d.Approve {
-		d.KeyFingerprint = owner.proof()
-		if v, ok := b.verifier.(OwnerSessionVerifier); ok {
-			d.Assertion = v.Seal(a, d.KeyFingerprint, time.Now())
-		}
-	}
-	if err := checkDecider(a, d); err != nil {
+	if err := b.checkDecider(a, d); err != nil {
 		return a, err
+	}
+	if d.Approve {
+		d.KeyFingerprint = GrantProof(identityOf(d.By))
+		if v, ok := b.verifier.(GrantVerifier); ok {
+			d.Assertion = v.Seal(a, d, time.Now())
+		}
 	}
 	d.SameSurface = d.Approve && d.By.Via == a.Principal.Via
 	return b.Decide(ctx, id, d)
@@ -122,10 +122,11 @@ func ApprovalErrorStatus(err error, id string) (int, string) {
 		return http.StatusConflict, redact.Guidance("approval %s is not approved, so there is nothing to revoke", id).Error()
 	case errors.Is(err, approval.ErrNotBreakGlass):
 		return http.StatusConflict, redact.Guidance("approval %s is not a break-glass use with an open follow-up; `cerberus status` lists the ones that are", id).Error()
+	case errors.Is(err, approval.ErrAlreadyApproved):
+		return http.StatusConflict, redact.Guidance("you have already approved %s, and an identity counts once: it stays pending until enough other principals holding %s approve it; `cerberus approvals show %s` shows how many have", id, ApproveScope, id).Error()
 	case errors.Is(err, approval.ErrNoPresence):
-		return http.StatusForbidden, redact.Guidance("approval %s must be approved out of band, by the owner signed in to the console: approve it on the console's approvals page", id).Error()
-	case errors.Is(err, errMCPNeverApproves), errors.Is(err, errApproverNotHuman), errors.Is(err, errSelfApproval), errors.Is(err, errUnknownSurface),
-		errors.Is(err, errAckNotHuman):
+		return http.StatusForbidden, redact.Guidance("approval %s must be approved out of band, by a principal holding %s, whose decision is sealed with its identity; this decision carries no such proof", id, ApproveScope).Error()
+	case errors.Is(err, errNoApproveScope), errors.Is(err, errSelfApproval):
 		return http.StatusForbidden, err.Error()
 	}
 	return http.StatusInternalServerError, redact.Text(err.Error())
