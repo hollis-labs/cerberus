@@ -41,8 +41,8 @@ From the plan (section 4.3):
 | Scope | Covers | Who may hold it |
 |---|---|---|
 | `cerberus.read` | every GET below | people, API keys, MCP stdio (local trust) |
-| `cerberus.operate` | resource actions except remove, pipeline runs, brakes | people, API keys, MCP stdio |
-| `cerberus.admin` | connector operations, credentials, plugins, registry writes, config restore, resource remove | people, API keys, MCP stdio |
+| `cerberus.operate` | resource actions except remove, pipeline runs | people, API keys, MCP stdio |
+| `cerberus.admin` | connector operations, credentials, plugins, registry writes, config restore, resource remove, brakes | people, API keys, MCP stdio |
 | `cerberus.use` | what Substrate's admin and member roles grant; treated as `cerberus.operate` | people (by role) |
 | `cerberus.approve` | approving or denying a gated plan, revoking a grant, acknowledging a break glass, meeting an owner operation's approval step | **any principal the operator grants it to** (plan decision 0.1, revision 12): the owner (who holds `*`), another user, an API key or a token minted from one. Earlier revisions limited it to the owner's console session; that rule is superseded |
 | `authenticated` | `GET /api/identity/profile`, the identity self-service routes | any signed-in caller |
@@ -110,10 +110,10 @@ to an agent's key is the operator's choice (`docs/architecture.md`, Authority an
 | settings | POST **W** gated | `/api/config/backups/restore` | admin | `{backup_path}` | `ConfigRestoreResponse` |
 | approvals | GET | `/api/approvals` | read | | `ApprovalListResponse` |
 | approvals | GET | `/api/approvals/{id}` | read | | `ApprovalInfo` (an approval link's target) |
-| every page (header) | POST **W** | `/api/brakes/lockdown` | operate | `{reason}` | `{state: BrakeState}`. Never gated: engaging the brake is always one click |
-| header, approvals | POST **W** | `/api/brakes/lockdown/lift` | operate | `{approval_id}` | `{state: BrakeState}`. Done directly by a holder of `cerberus.approve`; any other caller is refused until a holder approves it, then retries with the approval id |
-| header, approvals | POST **W** | `/api/brakes/freeze/{id}/lift` | operate | `{approval_id}` | `{state: BrakeState}`, same as lockdown lift |
-| header | POST **W** | `/api/brakes/suspensions/{id}/reset` | operate | `{typed: "reset <id>"}` | `{state: BrakeState}` |
+| every page (header) | POST **W** | `/api/brakes/lockdown` | admin | `{reason}` | `{state: BrakeState}`. Never gated: engaging the brake is always one click |
+| header, approvals | POST **W** | `/api/brakes/lockdown/lift` | admin | `{approval_id}` | `{state: BrakeState}`. Done directly by a holder of `cerberus.approve`; any other caller is refused until a holder approves it, then retries with the approval id |
+| header, approvals | POST **W** | `/api/brakes/freeze/{id}/lift` | admin | `{approval_id}` | `{state: BrakeState}`, same as lockdown lift |
+| header | POST **W** | `/api/brakes/suspensions/{id}/reset` | admin | `{typed: "reset <id>"}` | `{state: BrakeState}` |
 
 ### 3.4 Approve (any holder of `cerberus.approve`)
 
