@@ -219,6 +219,9 @@ func ValidateProjectConfig(pc *ProjectConfig) ValidationResult {
 			add(SeverityError, field+".config.port",
 				"port is 0; omit the port field entirely for resources that do not listen on a TCP port")
 		}
+		if err := resource.ValidateRoute(); err != nil {
+			add(SeverityError, field+".route", err.Error())
+		}
 		if resource.Connector == "local" && resource.Type == "process" {
 			for _, warning := range localconn.ProcessConfigWarnings(resource.Config) {
 				add(SeverityWarning, unknownFieldName, field+": "+warning)

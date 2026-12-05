@@ -316,3 +316,30 @@ func TestHostMonitorComesFromTheGlobalConfig(t *testing.T) {
 		t.Fatalf("host_monitor = %+v, want enabled with a 90s outpost interval", hm)
 	}
 }
+
+func TestRoutesConfigurationIsOperatorOwned(t *testing.T) {
+	dir := t.TempDir()
+	reg := New(filepath.Join(dir, DefaultIndexFilename))
+	project := writeProjectConfig(t, t.TempDir(), "demo")
+	data, err := os.ReadFile(project) //nolint:gosec // test-owned temporary path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(project, append(data, []byte("routes:\n  snippet: /srv/project-route\n")...), 0600); err != nil { //nolint:gosec // test-owned temporary path
+		t.Fatal(err)
+	}
+	if _, err = reg.Register(project); err == nil || !strings.Contains(err.Error(), "routes") {
+		t.Fatalf("project routes config accepted: %v", err)
+	}
+	global := filepath.Join(dir, "config.yaml")
+	if err = os.WriteFile(global, []byte("version: 2\nroutes:\n  snippet: /srv/operator-route\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := Resolve(ResolveOptions{IndexPath: reg.IndexPath(), GlobalPath: global})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Config.Routes == nil || resolved.Config.Routes.Snippet != "/srv/operator-route" {
+		t.Fatalf("operator routes dropped: %+v", resolved.Config.Routes)
+	}
+}

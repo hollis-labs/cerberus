@@ -549,3 +549,51 @@ func TestOperatorStoppedReadsThePauseWhereItLives(t *testing.T) {
 		t.Fatalf("the read wrote into the adopted root: %v", entries)
 	}
 }
+
+func TestRoutesApplyRemoveUseSharedGatedRuntime(t *testing.T) {
+	r := config.ResourceDef{ID: "routed", Type: "process", Project: "web", Connector: "local", Route: &config.HTTPRoute{Host: "demo.example.test", Port: 8080, TailnetOnly: true}, Config: map[string]any{"mode": "os_service", "supervisor": "systemd_user", "command": []any{"/bin/true"}}}
+	l := newLane(t, r)
+	d := t.TempDir()
+	snippet := filepath.Join(d, "routes.caddy")
+	cf := filepath.Join(d, "Caddyfile")
+	for p, b := range map[string]string{snippet: "", cf: "*.example.test {\nimport " + snippet + "\n}\n"} {
+		if err := os.WriteFile(p, []byte(b), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.cfg.Routes = &config.RoutesConfig{Caddyfile: cf, Snippet: snippet, BackupDir: d, Site: "*.example.test {", Domain: "example.test", Guard: "tailnet_member", Validate: []string{"/usr/bin/true"}, Reload: []string{"/usr/bin/true"}}
+	_, err := l.svc.Mutate(context.Background(), supervise.Request{ID: r.ID, Verb: "apply"})
+	if err == nil {
+		t.Fatal("unacknowledged route mutation accepted")
+	}
+	b, _ := os.ReadFile(snippet) //nolint:gosec // test-owned temporary path
+	if len(b) != 0 {
+		t.Fatal("ungated route write")
+	}
+	for _, verb := range []string{"apply", "remove"} {
+		out := l.do(t, verb, r.ID)
+		if !out.Success {
+			t.Fatalf("%s: %+v", verb, out)
+		}
+		b, err = os.ReadFile(snippet) //nolint:gosec // test-owned temporary path
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "host demo.example.test") != (verb == "apply") {
+			t.Fatalf("%s snippet: %s", verb, b)
+		}
+	}
+}
+
+func TestRouteFailureDoesNotApplyWorkload(t *testing.T) {
+	r := devSession("routed")
+	r.Route = &config.HTTPRoute{Host: "demo.example.test", Port: 8080, TailnetOnly: true}
+	l := newLane(t, r)
+	out := l.do(t, "apply", r.ID)
+	if out.Success || !strings.Contains(out.Error, "operator routes configuration is missing") {
+		t.Fatalf("%+v", out)
+	}
+	if pidOf(t, l, r.ID) != 0 {
+		t.Fatal("workload started without route configuration")
+	}
+}
