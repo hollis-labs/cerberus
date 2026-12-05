@@ -38,7 +38,14 @@ func (s *Service) planResource(ctx context.Context, cfg *config.ConfigV2, spec g
 	if err != nil {
 		return plan.Plan{}, err
 	}
-	return s.planResourceDef(ctx, spec, res, spec.Operation)
+	p, err := s.planResourceDef(ctx, spec, res, spec.Operation)
+	if err == nil && (spec.Operation == localconn.OpApply || spec.Operation == localconn.OpRemove) && cfg.Routes != nil {
+		p.Digests["routes_config"] = s.o.Gate.Sink().Digest(cfg.Routes)
+		p.Digests["routes_resources"] = s.o.Gate.Sink().Digest(cfg.Resources)
+		p.Digests["routes_snippet"] = fileDigest(cfg.Routes.Snippet)
+		p.Digests["routes_caddyfile"] = fileDigest(cfg.Routes.Caddyfile)
+	}
+	return p, err
 }
 
 // verbBuild is a pipeline's build action: a deploy's build without its install.

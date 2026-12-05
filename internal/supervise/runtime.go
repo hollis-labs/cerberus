@@ -139,7 +139,7 @@ func (s *Service) run(ctx context.Context, cfg *config.ConfigV2, req Request) (*
 	case localconn.OpDeploy:
 		return s.deploy(ctx, cfg, req), nil
 	case localconn.OpApply:
-		return s.apply(ctx, cfg, req.ID), nil
+		return s.withRoutes(ctx, cfg, req, func() *OpResult { return s.apply(ctx, cfg, req.ID) }), nil
 	case localconn.OpSync:
 		// The old build's sync answers a canceled call with the error, not a result.
 		if err := ctx.Err(); err != nil {
@@ -147,7 +147,7 @@ func (s *Service) run(ctx context.Context, cfg *config.ConfigV2, req Request) (*
 		}
 		return s.sync(cfg, req.ID), nil
 	case localconn.OpRemove:
-		return s.remove(ctx, cfg, req.ID), nil
+		return s.withRoutes(ctx, cfg, req, func() *OpResult { return s.remove(ctx, cfg, req.ID) }), nil
 	}
 	return nil, fmt.Errorf("unknown resource verb %q", req.Verb)
 }
