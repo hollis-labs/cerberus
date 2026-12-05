@@ -174,3 +174,19 @@ func TestPruneFailedRemovalStaysInHistory(t *testing.T) {
 		t.Fatalf("removed=%v history=%v err=%v", removed, st.History, err)
 	}
 }
+
+func TestPruneMissingAndSymlinkEntriesDoNotConsumeRetention(t *testing.T) {
+	root := t.TempDir()
+	old := releaseFixture(t, root, "old", 1)
+	current := releaseFixture(t, root, "current", 2)
+	missing := Release{Dir: "missing", InstalledAt: time.Date(2026, 1, 1, 0, 4, 0, 0, time.UTC).Format(time.RFC3339)}
+	alias := Release{Dir: "alias", InstalledAt: time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC).Format(time.RFC3339)}
+	if err := os.Symlink("current", filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	st := &State{History: []Release{missing, alias, current, old}}
+	removed, err := prune(root, st, 2)
+	if err != nil || len(removed) != 0 || !fileExists(filepath.Join(root, "old")) {
+		t.Fatalf("removed=%v err=%v", removed, err)
+	}
+}

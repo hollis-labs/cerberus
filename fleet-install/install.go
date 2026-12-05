@@ -374,11 +374,6 @@ func prune(installRoot string, s *State, count int) ([]string, error) {
 			kept = append(kept, r)
 			continue
 		}
-		newest++
-		if newest <= count || keep[r.Dir] {
-			kept = append(kept, r)
-			continue
-		}
 		path := filepath.Join(root, r.Dir)
 		fi, err := os.Lstat(path)
 		if err == nil && !fi.IsDir() {
@@ -388,6 +383,15 @@ func prune(installRoot string, s *State, count int) ([]string, error) {
 		if err != nil && !os.IsNotExist(err) {
 			kept = append(kept, r)
 			failures = append(failures, err)
+			continue
+		}
+		if os.IsNotExist(err) {
+			kept = append(kept, r)
+			continue // missing state entries do not consume a retention slot
+		}
+		newest++
+		if newest <= count || keep[r.Dir] {
+			kept = append(kept, r)
 			continue
 		}
 		if err := os.RemoveAll(path); err != nil {
