@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"time"
 )
 
-const keepVersions = 3
+const defaultKeepReleases = 5
 
 // BackupRec is a database or file backup taken before a release was installed.
 type BackupRec struct {
@@ -256,33 +259,146 @@ func placeVersion(installRoot, dir, binary string, files map[string]string, extr
 	return true, nil
 }
 
-// prune removes version directories that fall out of the newest keepVersions, never
-// the current or previous release. It only touches directories recorded in state.
-func prune(installRoot string, s *State) []string {
+// prune only removes recorded releases. Unknown directories are never candidates.
+// Live links and rollback targets are protected in addition to the newest N unique
+// releases by install time (stable history order breaks ties). Inspection failures
+// refuse pruning; failed removals remain in history for a later retry.
+func prune(installRoot string, s *State, count int) ([]string, error) {
+	if count < 1 {
+		return nil, fmt.Errorf("keep-releases must be positive")
+	}
+	root, err := filepath.EvalSymlinks(installRoot)
+	if err != nil {
+		return nil, err
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
 	keep := map[string]bool{}
+	protect := func(target string) error {
+		path, err := filepath.Abs(target)
+		if err != nil {
+			return err
+		}
+		// Protect every release traversed by a symlink chain, not just its final
+		// target: removing an intermediate release would also break the live link.
+		for hops := 0; hops < 255; hops++ {
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			if rel != "." && filepath.IsLocal(rel) {
+				keep[strings.Split(rel, string(filepath.Separator))[0]] = true
+			}
+			parts := strings.Split(strings.TrimPrefix(path, string(filepath.Separator)), string(filepath.Separator))
+			prefix := string(filepath.Separator)
+			followed := false
+			for i, part := range parts {
+				prefix = filepath.Join(prefix, part)
+				fi, err := os.Lstat(prefix)
+				if err != nil {
+					return err
+				}
+				if fi.Mode()&os.ModeSymlink == 0 {
+					continue
+				}
+				next, err := os.Readlink(prefix)
+				if err != nil {
+					return err
+				}
+				if !filepath.IsAbs(next) {
+					next = filepath.Join(filepath.Dir(prefix), next)
+				}
+				path = filepath.Join(append([]string{next}, parts[i+1:]...)...)
+				followed = true
+				break
+			}
+			if !followed {
+				return nil
+			}
+		}
+		return fmt.Errorf("too many symlinks resolving %s", target)
+	}
+	links := map[string]bool{}
 	for _, r := range []*Release{s.Current, s.Previous} {
-		if r != nil && r.Dir != "" {
-			keep[r.Dir] = true
+		if r == nil {
+			continue
+		}
+		keep[r.Dir] = true
+		for p, target := range r.Links {
+			links[p] = true
+			if err := protect(target); err != nil {
+				return nil, fmt.Errorf("protect rollback target %s: %w", target, err)
+			}
 		}
 	}
+	for _, r := range s.History {
+		for p := range r.Links {
+			links[p] = true
+		}
+	}
+	for p := range links {
+		if _, err := os.Lstat(p); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if err := protect(p); err != nil {
+			return nil, fmt.Errorf("inspect live link %s: %w", p, err)
+		}
+	}
+	history := append([]Release(nil), s.History...)
+	sort.SliceStable(history, func(i, j int) bool {
+		a, _ := time.Parse(time.RFC3339Nano, history[i].InstalledAt)
+		b, _ := time.Parse(time.RFC3339Nano, history[j].InstalledAt)
+		return a.After(b)
+	})
+	seen := map[string]bool{}
 	var kept []Release
 	var removed []string
-	for _, r := range s.History {
+	var failures []error
+	newest := 0
+	for _, r := range history {
 		if r.Dir == "" {
-			continue
-		}
-		if len(kept) < keepVersions || keep[r.Dir] {
 			kept = append(kept, r)
-			keep[r.Dir] = true
 			continue
 		}
-		if filepath.Base(r.Dir) == r.Dir && r.Dir != "." && r.Dir != ".." && r.Dir != ".fleet-install" {
-			_ = os.RemoveAll(filepath.Join(installRoot, r.Dir))
-			removed = append(removed, r.Dir)
+		if seen[r.Dir] {
+			continue
 		}
+		seen[r.Dir] = true
+		// Malformed or undated state must not authorize deletion.
+		_, dateErr := time.Parse(time.RFC3339Nano, r.InstalledAt)
+		if filepath.Base(r.Dir) != r.Dir || strings.HasPrefix(r.Dir, ".") || dateErr != nil {
+			kept = append(kept, r)
+			continue
+		}
+		newest++
+		if newest <= count || keep[r.Dir] {
+			kept = append(kept, r)
+			continue
+		}
+		path := filepath.Join(root, r.Dir)
+		fi, err := os.Lstat(path)
+		if err == nil && !fi.IsDir() {
+			kept = append(kept, r)
+			continue
+		}
+		if err != nil && !os.IsNotExist(err) {
+			kept = append(kept, r)
+			failures = append(failures, err)
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			kept = append(kept, r)
+			failures = append(failures, err)
+			continue
+		}
+		removed = append(removed, r.Dir)
 	}
 	s.History = kept
-	return removed
+	return removed, errors.Join(failures...)
 }
 
 // writeDropins writes unit drop-ins idempotently; it reports whether any file changed.

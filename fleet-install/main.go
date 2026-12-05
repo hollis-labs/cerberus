@@ -19,7 +19,7 @@ var version = "dev"
 const usage = `usage:
   fleet-install deploy <app> [--commit SHA | --run ID | --latest-green | --from-file TARBALL [--sums FILE]]
                 [--repo owner/name] [--target ID] [--dry-run] [--accept-migration] [--force]
-                [--restart-done] [--root DIR]
+                [--restart-done] [--root DIR] [--keep-releases N]
   fleet-install rollback <app> [--target ID] [--restart-done] [--root DIR]
   fleet-install status <app> [--target ID] [--root DIR]
   fleet-install list [--root DIR]
@@ -76,6 +76,7 @@ func dispatch(ctx context.Context, d *Deps, args []string) error {
 	restartDone := fs.Bool("restart-done", false, "the operator ran the printed cerberus restart")
 	var o DeployOpts
 	if cmd == "deploy" {
+		fs.IntVar(&o.KeepReleases, "keep-releases", defaultKeepReleases, "newest releases to retain in addition to protected releases")
 		fs.StringVar(&o.Source.Commit, "commit", "", "commit SHA (needs a green build run)")
 		fs.StringVar(&o.Source.Run, "run", "", "workflow run id")
 		fs.BoolVar(&o.Source.Latest, "latest-green", false, "latest green build on the branch")
@@ -125,6 +126,9 @@ func dispatch(ctx context.Context, d *Deps, args []string) error {
 		}
 		return d.Rollback(ctx, pos[0], *target, *root, *restartDone)
 	case "deploy":
+		if o.KeepReleases < 1 {
+			return fail(ExitUsage, "keep-releases must be positive")
+		}
 		if err := need(1); err != nil {
 			return err
 		}

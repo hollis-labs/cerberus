@@ -114,3 +114,4 @@ internal-ip pkg/outpost/protocol.go the CGNAT range (RFC 6598) as a code constan
 credentials-in-url pkg/outpost/review_security_test.go test fixture: a fake credential-shaped string that exercises redaction or secret detection; not a real credential
 internal-ip pkg/outpost/review_security_test.go test fixture address in a private, CGNAT or loopback-check range; not a real host (checked against the live host inventory)
 credentials-in-url pkg/plugin/secret_backend.go code comment naming the shape of a URL with user and password; no credential
+generic-api-key cmd/cerberus/cli_followup_test.go synthetic approval display fixture grant fingerprint; not a credential

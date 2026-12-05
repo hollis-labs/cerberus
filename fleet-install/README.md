@@ -20,7 +20,7 @@ Runtime tools: `gh` (download only), `sqlite3` (probes, backups), `systemctl` (m
 fleet-install deploy <app> [--commit SHA | --run ID | --latest-green | --from-file TARBALL [--sums FILE]]
               [--repo owner/name] [--target ID] [--dry-run] [--accept-migration] [--force]
               [--restart-done] [--root DIR] [--branch main] [--workflow build.yml]
-              [--artifact-name '{app}-{sha12}'] [--platform os/arch]
+              [--artifact-name '{app}-{sha12}'] [--platform os/arch] [--keep-releases N]
 fleet-install rollback <app> [--target ID] [--restart-done] [--root DIR]
 fleet-install status   <app> [--target ID] [--root DIR]
 fleet-install list     [--root DIR]
@@ -48,8 +48,10 @@ Deploy flow (each step is logged; any failure stops):
 5. **Install**: copy to `<install_root>/<version>/<binary>` (0755, with `deploy.yaml`,
    `build-info.json` and the target's declared `files`) through a staging dir renamed into
    place, write unit drop-ins, flip every symlink atomically (temp link, then
-   rename), record state, keep the last 3 versions.
-6. **Restart** the ordered list, then **health-check** the ordered list.
+   rename), record state.
+6. **Restart** the ordered list, then **health-check** the ordered list. After success,
+   retain the newest `--keep-releases N` recorded releases (default 5, positive integer),
+   plus protected current, previous and actual live symlink targets.
 7. **Roll back automatically** on any failure after the first flip: relink the previous
    release, restart, re-check health, print the backup paths and the manual DB restore
    commands. A database restore is never automatic. Exit 4 (rolled back) or 5 (rollback
@@ -175,7 +177,7 @@ its sha12. No credentials are sent.
 ## State
 
 `<install_root>/.fleet-install/state.json` (0600): `current`, `previous`, `history`
-(newest first, three kept, older version directories are removed), each release with its
+(newest first, five kept by default, plus protected releases), each release with its
 version, directory, sha12, install time, symlink targets and the backups taken before it.
 `rollback` relinks `previous`, restarts, health-checks and swaps current/previous, so
 running it again rolls forward. A failed manual rollback relinks the version it left.
@@ -213,3 +215,34 @@ symlinks, and ignores removal errors while dropping the entries from history.
 Unrecorded directories are never scanned or deleted. A manually relinked release
 recorded farther back in stale history can therefore be deleted; a legacy previous
 release with an empty `Dir` is not protected through its link targets either.
+
+### Retention and stale state
+
+Retention sorts unique recorded release directories by `installed_at` descending,
+with existing history order breaking ties. Current and previous release directories,
+their recorded link targets (including legacy rollback targets), and the actual
+resolved targets of known symlink paths are protected even outside the newest N.
+Before flipping links, deploy captures their actual targets; when these differ from
+state, they become the legacy rollback point. Thus a manual install does not silently
+lose its rollback binary. `--keep-releases N` applies to that deploy; it is not persisted.
+
+Unknown/unrecorded directories are left alone. Unsafe or undated state entries and
+symlink directories are not deletion candidates. If a live or rollback target cannot
+be resolved, pruning is skipped and logged; failed deletions stay in history. No
+pruning runs on a failed deploy or one waiting for a manual restart. As with symlink
+flips, operators must serialize deployments and manual relinks for the same app.
+
+### Finding Cerberus
+
+For automatic Cerberus restarts, fleet-install resolves the executable on every call:
+
+1. `FLEET_INSTALL_CERBERUS`, when set to an absolute executable path.
+2. `cerberus` beside the running fleet-install executable (as reported by `os.Executable`).
+3. `$HOME/.local/bin/cerberus`.
+4. `cerberus` on `PATH`.
+
+An invalid explicit setting fails with an error rather than running another installation.
+Missing or nonexecutable fallback candidates are skipped. The first three locations
+work without a login shell or `PATH`. This operator environment setting is separate
+from app-owned `deploy.yaml`, matching the CLI's existing flag/environment conventions;
+fleet-install has no separate global configuration file. Other tools still use PATH.

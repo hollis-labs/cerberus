@@ -345,16 +345,16 @@ func TestExistingRegularFileBecomesLegacyRollbackPoint(t *testing.T) {
 	}
 }
 
-func TestPreviousBookkeepingAndPruneTo3(t *testing.T) {
+func TestPreviousBookkeepingAndPruneTo5(t *testing.T) {
 	e := newEnv(t, "", "")
-	vs := []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"}
+	vs := []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"}
 	for _, v := range vs {
 		if err := e.deploy(e.build(v), nil); err != nil {
 			t.Fatalf("%s: %v\n%s", v, err, e.out.String())
 		}
 	}
 	st, _ := LoadState(e.installRoot)
-	if st.Current.Version != "1.4.0" || st.Previous.Version != "1.3.0" || len(st.History) != 3 {
+	if st.Current.Version != "1.6.0" || st.Previous.Version != "1.5.0" || len(st.History) != 5 {
 		t.Fatalf("state: cur %s prev %v history %d", st.Current.Version, st.Previous, len(st.History))
 	}
 	for i, v := range vs {
@@ -364,11 +364,11 @@ func TestPreviousBookkeepingAndPruneTo3(t *testing.T) {
 		}
 	}
 	// redeploying the current version does not make it its own previous
-	if err := e.deploy(e.build("1.4.0"), nil); err != nil {
+	if err := e.deploy(e.build("1.6.0"), nil); err != nil {
 		t.Fatal(err)
 	}
 	st, _ = LoadState(e.installRoot)
-	if st.Previous.Version != "1.3.0" || len(st.History) != 3 {
+	if st.Previous.Version != "1.5.0" || len(st.History) != 5 {
 		t.Fatalf("redeploy changed bookkeeping: %+v", st.Previous)
 	}
 }
