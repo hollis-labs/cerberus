@@ -208,3 +208,29 @@ func TestImportMustBeUniqueAndInSite(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleSnapshotAndRollbackFailureAreReported(t *testing.T) {
+	c, rs := setup(t)
+	m := Manager{Current: func() error { return errors.New("stale snapshot") }}
+	if err := m.Reconcile(context.Background(), c, rs, "a", false, func() error { t.Fatal("action ran"); return nil }); err == nil {
+		t.Fatal("stale snapshot accepted")
+	}
+	if read(t, c.Snippet) != "" {
+		t.Fatal("stale snapshot wrote snippet")
+	}
+	calls := 0
+	m = Manager{Run: func(context.Context, []string) error {
+		calls++
+		if calls > 1 {
+			return errors.New("reload unavailable")
+		}
+		return nil
+	}}
+	err := m.Reconcile(context.Background(), c, rs, "a", false, func() error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "ROLLBACK FAILED") {
+		t.Fatalf("rollback failure hidden: %v", err)
+	}
+	if read(t, c.Snippet) != "" {
+		t.Fatal("file not restored after failed recovery reload")
+	}
+}

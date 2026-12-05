@@ -25,7 +25,11 @@ const header = "# cerberus-routes removed: "
 type Runner func(context.Context, []string) error
 
 // Manager owns no global state; the persistent file lock serializes processes too.
-type Manager struct{ Run Runner }
+type Manager struct {
+	Run Runner
+	// Current refuses a configuration snapshot that changed while waiting for the lock.
+	Current func() error
+}
 
 func run(ctx context.Context, argv []string) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // trusted operator configuration, never a project field
@@ -147,6 +151,11 @@ func (m Manager) Reconcile(ctx context.Context, c config.RoutesConfig, resources
 	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if m.Current != nil {
+		if err = m.Current(); err != nil {
+			return err
+		}
 	}
 	old, err := os.ReadFile(c.Snippet)
 	if err != nil {

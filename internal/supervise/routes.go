@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/hollis-labs/cerberus/internal/config"
 	localconn "github.com/hollis-labs/cerberus/internal/connector/local"
@@ -25,7 +26,17 @@ func (s *Service) withRoutes(ctx context.Context, cfg *config.ConfigV2, req Requ
 		return action()
 	}
 	var out *OpResult
-	err = (routes.Manager{}).Reconcile(ctx, *cfg.Routes, cfg.Resources, req.ID, req.Verb == localconn.OpRemove, func() error {
+	manager := routes.Manager{Current: func() error {
+		current, currentErr := s.config()
+		if currentErr != nil {
+			return currentErr
+		}
+		if !reflect.DeepEqual(current.Routes, cfg.Routes) || !reflect.DeepEqual(current.Resources, cfg.Resources) {
+			return errors.New("route configuration changed during operation; retry")
+		}
+		return nil
+	}}
+	err = manager.Reconcile(ctx, *cfg.Routes, cfg.Resources, req.ID, req.Verb == localconn.OpRemove, func() error {
 		out = action()
 		if !out.Success {
 			return fmt.Errorf("workload operation failed: %s", out.Error)

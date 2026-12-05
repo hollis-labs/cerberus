@@ -113,7 +113,7 @@ type ResourceDef struct {
 	Config    map[string]any `yaml:"config"`         // connector-specific config
 	Tags      []string       `yaml:"tags,omitempty"`
 	DependsOn []string       `yaml:"depends_on,omitempty"`
-	Route     *HTTPRoute     `yaml:"route,omitempty"`
+	Route     *HTTPRoute     `yaml:"route,omitempty" json:"Route,omitempty"`
 
 	// Env, Owner and Admin label the resource for policy (Decision 18):
 	// where it runs, who provisions and owns it, and who administers it day
