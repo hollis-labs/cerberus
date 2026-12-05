@@ -26,6 +26,15 @@ type HTTPDoer interface {
 type execRunner struct{}
 
 func (execRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if name == "cerberus" {
+		executable, _ := os.Executable()
+		home, _ := os.UserHomeDir()
+		resolved, err := resolveCerberus(os.Getenv("FLEET_INSTALL_CERBERUS"), executable, home)
+		if err != nil {
+			return "", err
+		}
+		name = resolved
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

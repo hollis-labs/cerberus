@@ -1,0 +1,22 @@
+name: fleet-install-checks
+on:
+  pull_request:
+    paths: ['fleet-install/**', '.github/workflows/fleet-install-*.yml']
+  push:
+    branches: [main]
+    paths: ['fleet-install/**', '.github/workflows/fleet-install-*.yml']
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: fleet-install/go.mod
+      - name: Vet and race tests
+        working-directory: fleet-install
+        env: { GOWORK: 'off' }
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...

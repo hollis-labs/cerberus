@@ -11,6 +11,7 @@ import (
 )
 
 type DeployOpts struct {
+	KeepReleases int // zero uses the default
 	// BuildApp is the app the build's build-info.json must name; empty means App. A deploy whose
 	// artifact is another app's build (cerberus-substrate installs cerberus's) names it here.
 	BuildApp                                    string
@@ -89,6 +90,13 @@ func shortSHA(s string) string {
 }
 
 func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
+	if o.KeepReleases == 0 {
+		o.KeepReleases = defaultKeepReleases
+	}
+	if o.KeepReleases < 1 {
+		return fail(ExitUsage, "keep-releases must be positive")
+	}
+
 	root := d.root(o.Root)
 	reg, err := LoadRegistry(root, o.App)
 	if err != nil {
@@ -225,7 +233,7 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 	}
 
 	if o.DryRun {
-		d.say("install: would place %s/%s (0755) and keep the last %d versions", vars["install_dir"], t.Binary, keepVersions)
+		d.say("install: would place %s/%s (0755) and keep the last %d versions", vars["install_dir"], t.Binary, o.KeepReleases)
 		for _, x := range extra {
 			if !x.Dir {
 				d.say("install: would place %s/%s (%04o)", vars["install_dir"], x.Rel, x.Mode)
@@ -255,24 +263,26 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 	if st == nil {
 		st = &State{App: o.App, Target: t.ID}
 	}
-	var prev *Release
-	if st.Current != nil {
-		prev = st.Previous
-	} else {
-		legacy := &Release{Version: "legacy", InstalledAt: d.Now().UTC().Format(time.RFC3339), Links: map[string]string{}}
-		for p := range newLinks {
-			old, err := captureExisting(p)
-			if err != nil {
-				return fail(ExitFail, "%v", err)
-			}
-			if old != "" {
-				legacy.Links[p] = old
-			}
+	// Always inspect the real links, including when state exists but a manual
+	// install changed them. The actual pre-deploy targets become the rollback point.
+	legacy := &Release{Version: "legacy", InstalledAt: d.Now().UTC().Format(time.RFC3339), Links: map[string]string{}}
+	changedLive := st.Current == nil
+	for p := range newLinks {
+		old, err := captureExisting(p)
+		if err != nil {
+			return fail(ExitFail, "%v", err)
 		}
-		if len(legacy.Links) > 0 {
-			prev = legacy
-			d.say("install: recorded the existing %d link target(s) as the legacy rollback point", len(legacy.Links))
+		if old != "" {
+			legacy.Links[p] = old
 		}
+		if st.Current != nil && old != st.Current.Links[p] {
+			changedLive = true
+		}
+	}
+	prev := st.Previous
+	if changedLive && len(legacy.Links) > 0 {
+		prev = legacy
+		d.say("install: recorded the existing %d link target(s) as the legacy rollback point", len(legacy.Links))
 	}
 	if _, err := placeVersion(installRoot, dirName, t.Binary, files, extra); err != nil {
 		return fail(ExitFail, "install: %v", err)
@@ -292,7 +302,7 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 			cur.BackupDir = st.Current.BackupDir
 		}
 	} else {
-		if st.Current != nil {
+		if st.Current != nil && !changedLive {
 			prevCopy := *st.Current
 			prev = &prevCopy
 		}
@@ -336,11 +346,15 @@ func (d *Deps) Deploy(ctx context.Context, o DeployOpts) error {
 	if err := d.checkHealth(ctx, t.Health, []string{version, sha12}, false); err != nil {
 		return d.autoRollback(ctx, t, installRoot, st, vars, err)
 	}
-	if removed := prune(installRoot, st); len(removed) > 0 {
+	removed, pruneErr := prune(installRoot, st, o.KeepReleases)
+	if len(removed) > 0 {
 		d.say("prune: removed old versions %s", strings.Join(removed, ", "))
 	}
 	if err := SaveState(installRoot, st); err != nil {
 		return fail(ExitFail, "state: %v", err)
+	}
+	if pruneErr != nil {
+		d.say("prune: skipped or incomplete: %v", pruneErr)
 	}
 	d.say("deployed %s (previous: %s)", version, relName(st.Previous))
 	return nil

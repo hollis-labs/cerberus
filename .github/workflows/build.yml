@@ -1,7 +1,6 @@
 name: build
 on:
   push: { branches: [main], paths-ignore: ["outpost/**", "fleet-install/**"] }
-  pull_request: { branches: [main], paths-ignore: ["outpost/**", "fleet-install/**"] }
   workflow_dispatch:
     inputs: { ref: { description: "ref to build", required: false } }
 permissions: { contents: read }
