@@ -5,8 +5,6 @@ on:
   push:
     branches: [main, substrate-port]
     paths: ["fleet-install/**", ".github/workflows/go-app-build.yml", ".github/workflows/fleet-install-build.yml"]
-  pull_request:
-    paths: ["fleet-install/**", ".github/workflows/go-app-build.yml", ".github/workflows/fleet-install-build.yml"]
   workflow_dispatch:
 permissions: { contents: read }
 jobs:

@@ -201,3 +201,15 @@ operator-run cerberus restart (`--restart-done`). One line is printed to stderr.
 * Backups are 0600 in a 0700 directory. Database restores are manual, by design.
 * On macOS/APFS a concurrent reader of a symlink can briefly get `EINVAL` while it is
   renamed over (verified with a bare rename loop); on Linux the flip is atomic for readers.
+
+### Pruning behavior before the retention fix
+
+The original `prune` runs after restart and health succeed. It walks `State.History`
+in stored order, keeps the first three nonempty directory entries plus any entry
+whose directory matches `Current.Dir` or `Previous.Dir`, and removes other recorded
+single-component directories with `os.RemoveAll`. Protected entries count toward
+that first-three limit. It neither sorts by install time nor inspects actual live
+symlinks, and ignores removal errors while dropping the entries from history.
+Unrecorded directories are never scanned or deleted. A manually relinked release
+recorded farther back in stale history can therefore be deleted; a legacy previous
+release with an empty `Dir` is not protected through its link targets either.
