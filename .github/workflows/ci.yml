@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, build]
     timeout-minutes: 25
     env:
       GOWORK: "off"
@@ -108,7 +108,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ startsWith(matrix.os, 'macos') && fromJSON('["self-hosted","mac"]') || fromJSON('["self-hosted","build"]') }}
     timeout-minutes: 15
     env:
       GOWORK: "off"
