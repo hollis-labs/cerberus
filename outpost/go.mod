@@ -1,6 +1,6 @@
 module github.com/hollis-labs/tools/outpost
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/hollis-labs/libs/app/app-host v0.1.0
