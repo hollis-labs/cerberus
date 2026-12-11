@@ -41,6 +41,7 @@ jobs:
         with:
           go-version-file: outpost/go.mod
           cache-dependency-path: outpost/go.sum
+          cache: false   # self-hosted: the module cache persists on the builder
       - name: modules
         run: |
           go mod verify

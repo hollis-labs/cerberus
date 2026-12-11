@@ -14,6 +14,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: fleet-install/go.mod
+          cache: false   # self-hosted: the module cache persists on the builder
       - name: Vet and race tests
         working-directory: fleet-install
         env: { GOWORK: 'off' }

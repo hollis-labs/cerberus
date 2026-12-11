@@ -42,6 +42,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false   # self-hosted: the module cache persists on the builder
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -119,6 +120,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false   # self-hosted: the module cache persists on the builder
       - name: Scheduler acceptance with fake targets and private application roots
         run: |
           r="$RUNNER_TEMP/cerberus-scheduler"
