@@ -271,7 +271,7 @@ func Parse(raw any, home string) (Settings, error) {
 	}
 	if v, ok := block["routes"]; ok && v != nil {
 		s.Routes = &config.RoutesConfig{}
-		if err := strict(v, "routes", s.Routes); err != nil {
+		if err = strict(v, "routes", s.Routes); err != nil {
 			return s, err
 		}
 	}
