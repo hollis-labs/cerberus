@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ startsWith(matrix.os, 'macos') && fromJSON('["self-hosted","mac"]') || fromJSON('["self-hosted","build"]') }}
     env:
       GOWORK: 'off'
       GOPROXY: https://proxy.golang.org
@@ -41,6 +41,7 @@ jobs:
         with:
           go-version-file: outpost/go.mod
           cache-dependency-path: outpost/go.sum
+          cache: false   # self-hosted: the module cache persists on the builder
       - name: modules
         run: |
           go mod verify
