@@ -335,7 +335,10 @@ func TestReadFromFollowsAConcurrentWriter(t *testing.T) {
 	var got []uint64
 	cur := Cursor{}
 	writerDone := false
-	for range 100000 {
+	// Bounded by time, not by a count of reads: on a runner with slow fsyncs the writer can take
+	// longer than any fixed number of polls.
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
 		batch, err := ReadFrom(dir, cur, 17)
 		if err != nil || batch.Stop != nil {
 			t.Fatalf("batch = %+v, %v", batch, err)
@@ -351,6 +354,8 @@ func TestReadFromFollowsAConcurrentWriter(t *testing.T) {
 		default:
 		}
 	}
+	// The writer must finish before the test can fail, or its t.Error lands after completion.
+	<-done
 	if len(got) != total+1 {
 		t.Fatalf("read %d records, want %d", len(got), total+1)
 	}
