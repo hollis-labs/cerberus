@@ -111,6 +111,7 @@ func TestBackgroundBlocks(t *testing.T) {
 		"host_monitor": {"enabeld": true},
 		"scheduler":    {"enabled": "yes please"},
 		"event_export": {"interval_seconds": -1},
+		"routes":       {"snipet": "/x"},
 	} {
 		if _, err := Parse(map[string]any{name: block}, "/u/op"); err == nil || !strings.Contains(err.Error(), "cerberus."+name) {
 			t.Errorf("%s: want an error naming cerberus.%s, got %v", name, name, err)
@@ -261,5 +262,26 @@ func TestApprovalsAllowSelfApproval(t *testing.T) {
 		if _, err := Parse(map[string]any{"approvals": block}, "/u/op"); err == nil || !strings.Contains(err.Error(), "cerberus.approvals") {
 			t.Errorf("approvals %v: want an error naming cerberus.approvals, got %v", block, err)
 		}
+	}
+}
+
+// routes is the managed-route block (docs/http-routes.md): absent is nil, present is decoded
+// strictly into config.RoutesConfig.
+func TestRoutes(t *testing.T) {
+	s, err := Parse(map[string]any{}, "/u/op")
+	if err != nil || s.Routes != nil {
+		t.Fatalf("default: %+v %v", s.Routes, err)
+	}
+	s, err = Parse(map[string]any{"routes": map[string]any{
+		"caddyfile": "/etc/caddy/Caddyfile", "snippet": "/etc/caddy/managed/routes.caddy", "site": "*.example.test {",
+		"domain": "example.test", "guard": "tailnet_member", "backup_dir": "/var/backups/cerberus",
+		"validate": []any{"/usr/bin/caddy", "validate"}, "reload": []any{"/usr/bin/systemctl", "reload", "caddy"},
+	}}, "/u/op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Routes == nil || s.Routes.Snippet != "/etc/caddy/managed/routes.caddy" || s.Routes.Domain != "example.test" ||
+		len(s.Routes.Validate) != 2 || len(s.Routes.Reload) != 3 {
+		t.Fatalf("routes: %+v", s.Routes)
 	}
 }

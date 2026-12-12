@@ -16,6 +16,7 @@
 //	  fleet: {repo_roots: ["~/dev"], bin_dirs: ["~/.local/bin"]}  # the fleet inventory
 //	  ops: {enabled: false, endpoint: "", token_file: "", ..., map: {resources: {}, projects: {}}}
 //	  approvals: {allow_self_approval: true}  # may a principal approve what it asked for
+//	  routes: {caddyfile: "", snippet: "", ...}  # managed HTTP routes (docs/http-routes.md); unset = none
 //
 // install_root is adopted in place from the old build: the live resource units point their
 // ExecStart and log paths into it, so moving it would rewrite and restart every unit
@@ -129,6 +130,10 @@ type Settings struct {
 	// HostMonitor is the host_monitor block as the old config.yaml held it; nil when unset
 	// (the defaults, which leave monitoring off).
 	HostMonitor *config.HostMonitorConfig
+	// Routes is the operator's managed-route configuration (docs/http-routes.md), the block the old
+	// build read from its global config.yaml. This build never reads that file, so the setting is
+	// the only source; nil when unset, and a resource that declares a route is then refused.
+	Routes *config.RoutesConfig
 	// Scheduler gates the scheduling core; off unless enabled.
 	Scheduler Scheduler
 	// EventExport gates event export; off unless enabled.
@@ -215,7 +220,7 @@ func Parse(raw any, home string) (Settings, error) {
 		block = m
 	}
 	known := map[string]bool{"install_root": true, "adopt_root": true, "mode": true, "self_resource_id": true, "unit_path": true, "cli_key_file": true, "mcp_key_file": true,
-		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true, "fleet": true, "ops": true, "approvals": true}
+		"host_monitor": true, "scheduler": true, "event_export": true, "connectors": true, "build": true, "fleet": true, "ops": true, "approvals": true, "routes": true}
 	var unknown []string
 	for k := range block {
 		if !known[k] {
@@ -261,6 +266,12 @@ func Parse(raw any, home string) (Settings, error) {
 	if v, ok := block["host_monitor"]; ok && v != nil {
 		s.HostMonitor = &config.HostMonitorConfig{}
 		if err := strict(v, "host_monitor", s.HostMonitor); err != nil {
+			return s, err
+		}
+	}
+	if v, ok := block["routes"]; ok && v != nil {
+		s.Routes = &config.RoutesConfig{}
+		if err = strict(v, "routes", s.Routes); err != nil {
 			return s, err
 		}
 	}

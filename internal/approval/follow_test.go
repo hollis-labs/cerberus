@@ -185,7 +185,10 @@ func TestReadFromFollowsTheDaemonWriting(t *testing.T) {
 	finished := make(chan struct{})
 	go func() { wg.Wait(); close(finished) }()
 	writerDone := false
-	for range 100000 {
+	// Bounded by time, not by a count of reads: on a runner with slow fsyncs the writer can take
+	// longer than any fixed number of polls.
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
 		batch, err := ReadFrom(dir, cur, 13)
 		if err != nil || batch.Stop != nil {
 			t.Fatalf("batch = %+v, %v", batch, err)
@@ -201,6 +204,8 @@ func TestReadFromFollowsTheDaemonWriting(t *testing.T) {
 		default:
 		}
 	}
+	// The writer must finish before the test can fail, or its t.Error lands after completion.
+	<-finished
 	if len(got) != total {
 		t.Fatalf("read %d events, want %d", len(got), total)
 	}

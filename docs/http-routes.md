@@ -36,6 +36,12 @@ the existing wildcard site, after its shared application import. Back up the
 Caddyfile before this one-time edit; validate and reload it. Cerberus does not
 rewrite the Caddyfile or any other application's blocks.
 
+**Where the block goes.** The Substrate build (`cerberus serve`) never reads the old
+global `config.yaml`: it takes the same block as `cerberus.routes` in its operator
+override (`SUBSTRATE_CONFIG`), with the same keys. Without it, applying a resource
+that declares a route is refused with "operator routes configuration is missing".
+The pre-port build reads the top-level `routes:` key of its global `config.yaml`.
+
 Example global configuration (replace paths, site, domain and commands for the
 installation):
 
