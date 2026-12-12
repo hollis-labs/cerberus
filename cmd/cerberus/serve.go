@@ -443,6 +443,9 @@ func startSupervision(app *module.App) (supervision, error) {
 		if err = superviseOptions(app, &opts, reg, dirs.Data, home, ops); err != nil {
 			return supervision{}, err
 		}
+		// Managed routes come from cerberus.routes: this build never reads the old global config.yaml,
+		// where the old build kept them (docs/http-routes.md).
+		opts.Config = withRoutesSetting(opts.Config, cfg.Routes)
 		// cerberus.approvals.allow_self_approval (default true): may a principal approve what
 		// its own identity asked for.
 		opts.Gate.Broker().SetAllowSelfApproval(cfg.Approvals.AllowSelfApproval())
@@ -559,4 +562,21 @@ func useImpliesOperate(app *module.App) error {
 	}
 	app.Set(auth.VerifierKey, wrapped)
 	return nil
+}
+
+// withRoutesSetting layers the cerberus.routes setting onto each resolved configuration. The
+// registry this build resolves has no global config file, so its Routes is always nil; nil routes
+// leave the configuration as resolved.
+func withRoutesSetting(base func() (*config.ConfigV2, error), routes *config.RoutesConfig) func() (*config.ConfigV2, error) {
+	if routes == nil || base == nil {
+		return base
+	}
+	return func() (*config.ConfigV2, error) {
+		cfg, err := base()
+		if err != nil || cfg == nil {
+			return cfg, err
+		}
+		cfg.Routes = routes
+		return cfg, nil
+	}
 }
