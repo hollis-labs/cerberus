@@ -15,7 +15,7 @@ Off by default. Set either variable in the service environment:
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP endpoint (default `localhost:4318`, a local OpenTelemetry Collector). |
 | `CERBERUS_ENV` | `deployment.environment` (default `development`; `HOLLIS_ENV` wins). |
 
-A failure to initialise is logged once and leaves telemetry off; it never stops the daemon.
+A failure to initialize is logged once and leaves telemetry off; it never stops the daemon.
 
 ## What is emitted
 

@@ -53,7 +53,7 @@ func points(t *testing.T, reader *sdkmetric.ManualReader, name string) []attribu
 
 func attr(set attribute.Set, key string) string {
 	v, _ := set.Value(attribute.Key(key))
-	return v.Emit()
+	return v.String()
 }
 
 func TestOffIsANoOp(t *testing.T) {

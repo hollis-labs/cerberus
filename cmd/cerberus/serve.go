@@ -283,7 +283,7 @@ func (c *cerberus) serve(ctx context.Context) error {
 	// cookie writes need X-Requested-With and a same-origin Origin), then the host (guard,
 	// routes).
 	handler = api.KeyGuard(id.Middleware(handler), api.StoreLiveKeys(database.From(app)))
-	// Outermost of all: the request span and the hollis.http.* metrics, labelled by route pattern.
+	// Outermost of all: the request span and the hollis.http.* metrics, labeled by route pattern.
 	handler = telemetry.HTTP(handler, a.Mux())
 	// Stop order (plan section 4.4): HTTP stops accepting and drains first; then, deferred, the
 	// background loops (scheduler, then host monitor and janitor, snapshot recorder and event

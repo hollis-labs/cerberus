@@ -10,7 +10,7 @@ This file is backfilled from the git log on a good-faith basis, not exhaustively
 
 ### Added
 
-- **OpenTelemetry: traces, `hollis.*` metrics and Go runtime metrics** through the shared bootstrap (`hotel`, `libs/core/util/otel`). Opt-in like every hollis-labs app: `CERBERUS_OTEL_ENABLED=1` (or `HOLLIS_OTEL_ENABLED`, which wins when set); off by default. One server span and one `hollis.http.request.*` point per request, named and labelled by the route pattern (never the raw path); one `hollis.tool.call.*` point per gated operation outcome (`tool_name` `<connector>.<operation>`, `result` the outcome code). Logs stay on stderr. See `docs/telemetry.md`.
+- **OpenTelemetry: traces, `hollis.*` metrics and Go runtime metrics** through the shared bootstrap (`hotel`, `libs/core/util/otel`). Opt-in like every hollis-labs app: `CERBERUS_OTEL_ENABLED=1` (or `HOLLIS_OTEL_ENABLED`, which wins when set); off by default. One server span and one `hollis.http.request.*` point per request, named and labeled by the route pattern (never the raw path); one `hollis.tool.call.*` point per gated operation outcome (`tool_name` `<connector>.<operation>`, `result` the outcome code). Logs stay on stderr. See `docs/telemetry.md`.
 
 ### Changed
 

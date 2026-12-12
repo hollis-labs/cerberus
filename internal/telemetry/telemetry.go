@@ -9,7 +9,7 @@
 //
 // What it records, all with bounded labels:
 //   - one server span and one hollis.http.request.{count,duration} point per HTTP request, named
-//     and labelled by the matched route pattern, never the raw path;
+//     and labeled by the matched route pattern, never the raw path;
 //   - one hollis.tool.call.{count,duration} point per gated operation outcome, tool_name
 //     "<connector>.<operation>", result the outcome code.
 package telemetry
@@ -42,9 +42,9 @@ var recorder atomic.Pointer[hotel.Recorder]
 // Enabled reports whether Start turned telemetry on in this process.
 func Enabled() bool { return recorder.Load() != nil }
 
-// Start initialises telemetry when the opt-in gate allows it and returns the shutdown to defer
+// Start initializes telemetry when the opt-in gate allows it and returns the shutdown to defer
 // (it flushes within 5 s and never blocks exit longer). With the gate closed it does nothing and
-// returns a no-op. logf receives a failure to initialise; telemetry then stays off.
+// returns a no-op. logf receives a failure to initialize; telemetry then stays off.
 func Start(ctx context.Context, logf func(format string, args ...any)) (shutdown func()) {
 	if !hotel.EnabledFromEnv(EnvVar) {
 		return func() {}
@@ -89,7 +89,7 @@ func Version() string {
 
 // HTTP wraps the outermost handler: it continues an incoming W3C trace, opens a server span and
 // records the request against its route. routes resolves the route pattern (the API's
-// ServeMux); a request it does not route (the host's own /mcp and health endpoints) is labelled
+// ServeMux); a request it does not route (the host's own /mcp and health endpoints) is labeled
 // by its first path segment. With telemetry off it returns next unchanged.
 func HTTP(next http.Handler, routes *http.ServeMux) http.Handler {
 	if !Enabled() {
