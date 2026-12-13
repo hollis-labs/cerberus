@@ -20,6 +20,7 @@ import (
 	"github.com/hollis-labs/substrate/modules/database"
 	"github.com/hollis-labs/substrate/modules/httphost"
 	"github.com/hollis-labs/substrate/modules/identity"
+	subtel "github.com/hollis-labs/substrate/modules/telemetry"
 
 	"github.com/hollis-labs/cerberus/internal/admin"
 	"github.com/hollis-labs/cerberus/internal/api"
@@ -197,9 +198,6 @@ func (c *cerberus) serve(ctx context.Context) error {
 	if err := requireLoopback(app); err != nil {
 		return err
 	}
-	// Telemetry (opt-in, CERBERUS_OTEL_ENABLED or HOLLIS_OTEL_ENABLED) starts before the gate and
-	// the HTTP handler are built, which pick it up, and flushes last, after the drain.
-	defer telemetry.Start(ctx, func(format string, args ...any) { slog.Warn(fmt.Sprintf(format, args...)) })()
 	hosts, err := requireHostCheck(app)
 	if err != nil {
 		return err
@@ -280,11 +278,10 @@ func (c *cerberus) serve(ctx context.Context) error {
 	}
 	// Outermost first: the key guard (one live key per reserved channel name), then
 	// the identity middleware (the session cookie becomes the bearer the guard verifies, and
-	// cookie writes need X-Requested-With and a same-origin Origin), then the host (guard,
-	// routes).
+	// cookie writes need X-Requested-With and a same-origin Origin), then the host (the request
+	// span and hollis.http.* metrics from Substrate's telemetry module, labeled by route pattern,
+	// then guard, routes).
 	handler = api.KeyGuard(id.Middleware(handler), api.StoreLiveKeys(database.From(app)))
-	// Outermost of all: the request span and the hollis.http.* metrics, labeled by route pattern.
-	handler = telemetry.HTTP(handler, a.Mux())
 	// Stop order (plan section 4.4): HTTP stops accepting and drains first; then, deferred, the
 	// background loops (scheduler, then host monitor and janitor, snapshot recorder and event
 	// export, each flushed), the Ops deploy posts in flight, the approvals sweeper, then the resource monitor, which stops no
@@ -536,7 +533,7 @@ func superviseOptions(app *module.App, opts *supervise.Options, reg *registry.Re
 	// decisions made before them) with the audit chain's digest key.
 	broker.SetVerifier(gate.GrantVerifier{Key: sink})
 	opts.Gate = gate.New(gate.Options{
-		Sink:        telemetry.AuditSink(opssink.Wrap(sink, ops)),
+		Sink:        telemetry.AuditSink(subtel.From(app), opssink.Wrap(sink, ops)),
 		Policy:      pdp,
 		Enforcement: gate.SnapshotEnforcement{},
 		Broker:      broker,

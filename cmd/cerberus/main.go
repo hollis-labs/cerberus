@@ -79,6 +79,7 @@ func run(ctx context.Context, getenv func(string) string, args []string) error {
 		// no database, no signing key. Only the modules that read config start.
 		modules, opts = pickModules(readOnlyModules), boot.Options{}
 	}
+	modules = serverOnly(args, modules)
 	if servesMCP(args) {
 		// Main's MCP instructions (CW-20261115-0043): what Cerberus is and the applied posture,
 		// sent to every client at initialize, over /mcp and over stdio alike.
@@ -234,6 +235,24 @@ func servesMCP(args []string) bool {
 		}
 	}
 	return true
+}
+
+// serverOnly drops the telemetry module unless args run the server: a CLI verb exports nothing.
+func serverOnly(args, modules []string) []string {
+	if serves(args) {
+		return modules
+	}
+	return slices.DeleteFunc(slices.Clone(modules), func(m string) bool { return m == "telemetry" })
+}
+
+// serves reports whether args run the server (`cerberus serve`).
+func serves(args []string) bool {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a == "serve"
+		}
+	}
+	return false
 }
 
 // mcpPosture is the posture the instructions name, read once at start as main read it
