@@ -2,11 +2,13 @@
 # Slice 1 (CW-20261114-0108) is the skeleton: config, logging, health, the HTTP host, the
 # database and the CLI root. Slice 4 adds identity (owner created offline, API keys) and auth in
 # enforce mode. Slice 9 adds MCP: HTTP /mcp beside /api, and stdio through `cerberus mcp`.
+# telemetry is Substrate's OpenTelemetry module, started by `cerberus serve` only; it is off unless
+# CERBERUS_OTEL_ENABLED (or HOLLIS_OTEL_ENABLED) turns it on.
 app: cerberus
 variant: app-host
 profiles: [minimal]
 modules:
-  add: [database, auth, identity, mcp, cli]
+  add: [database, auth, identity, mcp, cli, telemetry]
 config:
   logging: { level: info, format: text }
   # Loopback only. 4785 is the old build's mcp-http default and 4783 its console; the new
