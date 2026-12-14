@@ -221,6 +221,9 @@ func (b systemdBackend) Reload(ctx context.Context, res *domain.Resource, spec P
 	if !rec.Loaded {
 		return fmt.Errorf("systemd unit %q is not installed; use resource apply", layout.UnitName)
 	}
+	if state := systemdState(rec); !isActiveState(state) {
+		return fmt.Errorf("systemd unit %q is %s; reload only restarts a running service (use resource apply to start it)", layout.UnitName, state)
+	}
 	if out, err := b.systemctl(ctx, "restart", layout.UnitName); err != nil {
 		return fmt.Errorf("systemctl --user restart %s: %w%s", layout.UnitName, err, formatSystemdFailureDetails(out, layout))
 	}

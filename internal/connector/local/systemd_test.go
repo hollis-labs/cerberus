@@ -447,6 +447,25 @@ func TestSystemdReloadRequiresAnInstalledUnit(t *testing.T) {
 	}
 }
 
+func TestSystemdReloadRefusesStoppedUnit(t *testing.T) {
+	f := newSystemdFixture(t)
+	ctx := context.Background()
+	if _, err := f.backend.Apply(ctx, f.res, f.spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.backend.Stop(ctx, f.res, f.spec); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.calls = nil
+	err := f.backend.Reload(ctx, f.res, f.spec)
+	if err == nil || !strings.Contains(err.Error(), "reload only restarts a running service") {
+		t.Fatalf("Reload of a stopped unit = %v, want refusal", err)
+	}
+	if verbs := f.fake.verbs(); len(verbs) != 0 {
+		t.Fatalf("Reload of a stopped unit ran mutating verbs %v", verbs)
+	}
+}
+
 func TestSystemdRemoveDisablesAndDeletesEverything(t *testing.T) {
 	f := newSystemdFixture(t)
 	if _, err := f.backend.Apply(context.Background(), f.res, f.spec); err != nil {

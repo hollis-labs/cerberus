@@ -8,6 +8,13 @@ This file is backfilled from the git log on a good-faith basis, not exhaustively
 
 ## [Unreleased]
 
+### Fixed
+
+- **`resource reload` no longer starts stopped/held services.** Systemd, launchd and dev-session reload now refuse when the target resource is not active (requiring an explicit `resource apply`), and a refused reload on a dev session preserves its `pause_state`.
+- **Same-port cutovers no longer blocked by stopped `auto_start: false` peers.** Static port-conflict validation (`registry.PortConflicts`) skips resources explicitly marked `auto_start: false`; runtime activation still checks live peers via `registry.AllPortConflicts` and refuses whenever a peer is running, has unknown status, or does not explicitly opt out of auto-start.
+- **`resource remove` clears `applied_definitions`.** Removing a local process resource deletes its applied digest row so stale hashes do not linger after cleanup.
+- **Clean VCS build stamping (`vcs.modified=false`).** Restored tracked `internal/webui/dist/.gitkeep` so `npm run build` no longer leaves an untracked file before `go build`.
+
 ### Added
 
 - **OpenTelemetry: traces, `hollis.*` metrics and Go runtime metrics** through the shared bootstrap (`hotel`, `libs/core/util/otel`). Opt-in like every hollis-labs app: `CERBERUS_OTEL_ENABLED=1` (or `HOLLIS_OTEL_ENABLED`, which wins when set); off by default. One server span and one `hollis.http.request.*` point per request, named and labeled by the route pattern (never the raw path); one `hollis.tool.call.*` point per gated operation outcome (`tool_name` `<connector>.<operation>`, `result` the outcome code). Logs stay on stderr. See `docs/telemetry.md`.

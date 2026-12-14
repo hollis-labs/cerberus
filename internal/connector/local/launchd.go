@@ -228,12 +228,15 @@ func (b launchdBackend) Reload(ctx context.Context, res *domain.Resource, spec P
 	if err != nil {
 		return err
 	}
-	loaded, _, err := b.loadedState(ctx, label)
+	loaded, state, err := b.loadedState(ctx, label)
 	if err != nil {
 		return err
 	}
 	if !loaded {
 		return fmt.Errorf("launchd service %q is not loaded; use resource apply", label)
+	}
+	if !isActiveState(state) {
+		return fmt.Errorf("launchd service %q is %s; reload only restarts a running service (use resource apply to start it)", label, state)
 	}
 	target := b.serviceTarget(label)
 	if _, err := b.runner.CombinedOutput(ctx, "launchctl", "kickstart", "-k", target); err != nil {

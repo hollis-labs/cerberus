@@ -63,6 +63,13 @@ func (b devSessionBackend) Reload(ctx context.Context, res *domain.Resource, spe
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.Update(res, spec)
+	state := session.Poll()
+	if state == domain.StateUnknown {
+		return fmt.Errorf("%s", session.errMsg)
+	}
+	if !isActiveState(state) {
+		return fmt.Errorf("dev session %q is %s; reload only restarts a running resource (use resource apply to start it)", res.ID, state)
+	}
 	if err := session.stopContext(ctx); err != nil {
 		return err
 	}

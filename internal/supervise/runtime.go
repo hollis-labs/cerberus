@@ -110,6 +110,11 @@ func (s *Service) Mutate(ctx context.Context, req Request) (*OpResult, error) {
 			s.o.Logger.Error("supervise.applied_record_failed", "resource", req.ID, "error", aerr.Error())
 		}
 	}
+	if err == nil && out != nil && out.Success && req.Verb == localconn.OpRemove {
+		if derr := storage.DeleteApplied(ctx, s.o.Store, req.ID); derr != nil {
+			s.o.Logger.Error("supervise.applied_delete_failed", "resource", req.ID, "error", derr.Error())
+		}
+	}
 	if err == nil && out != nil {
 		// Egress policy on what comes back (P4-4): build and install output are untrusted.
 		out, err = gate.ShapeAs(call, out)
@@ -190,15 +195,57 @@ func requireLocalProcess(cfg *config.ConfigV2, id string) (*config.ResourceDef, 
 	return res, spec, nil
 }
 
-func refusePortConflict(cfg *config.ConfigV2, id string) error {
-	for _, conflict := range registry.PortConflicts(cfg.Resources) {
+func (s *Service) refusePortConflict(ctx context.Context, cfg *config.ConfigV2, id string) error {
+	for _, conflict := range registry.AllPortConflicts(cfg.Resources) {
+		inConflict := false
 		for _, r := range conflict.Resources {
 			if r.ID == id {
-				return errors.New(conflict.String())
+				inConflict = true
+				break
 			}
+		}
+		if !inConflict {
+			continue
+		}
+		var blockers []config.ResourceDef
+		for _, r := range conflict.Resources {
+			if r.ID == id || s.portPeerBlocks(ctx, r) {
+				blockers = append(blockers, r)
+			}
+		}
+		if len(blockers) >= 2 {
+			return errors.New(registry.PortConflict{Port: conflict.Port, Resources: blockers}.String())
 		}
 	}
 	return nil
+}
+
+// portPeerBlocks reports whether another local process resource sharing a TCP
+// port should prevent activation. A peer that is stopped and explicitly marked
+// auto_start: false (and not an unpaused auto_restart dev session) does not
+// block a same-port replacement; any running/unknown peer or non-disabled peer
+// still blocks.
+func (s *Service) portPeerBlocks(ctx context.Context, peer config.ResourceDef) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, statusProbeTimeout)
+	state, err := s.conn.Status(probeCtx, ResourceToDomain(&peer))
+	cancel()
+	if err != nil || state != domain.StateStopped {
+		return true
+	}
+	if !registry.ExplicitAutoStartFalse(peer.Config) {
+		return true
+	}
+	spec, err := localconn.SpecFromResourceConfig(peer.Config)
+	if err != nil {
+		return true
+	}
+	if isDevSession(spec) && spec.AutoRestart {
+		paused, perr := storage.Paused(ctx, s.o.Store, peer.ID)
+		if perr != nil || !paused {
+			return true
+		}
+	}
+	return false
 }
 
 func isDevSession(spec localconn.ProcessSpec) bool {
@@ -215,17 +262,17 @@ func (s *Service) reload(ctx context.Context, cfg *config.ConfigV2, id string) *
 	if err != nil {
 		return failed(id, err)
 	}
-	if err := refusePortConflict(cfg, id); err != nil {
+	if err := s.refusePortConflict(ctx, cfg, id); err != nil {
 		return failed(id, err)
 	}
 	if err := s.refuseSelf(res); err != nil {
 		return failed(id, err)
 	}
-	if isDevSession(spec) {
-		_ = s.pause(ctx, id, false)
-	}
 	if err := s.conn.Reload(ctx, ResourceToDomain(res)); err != nil {
 		return failed(id, err)
+	}
+	if isDevSession(spec) {
+		_ = s.pause(ctx, id, false)
 	}
 	return &OpResult{Success: true, ServiceID: id, Message: fmt.Sprintf("resource %q reloaded successfully", id)}
 }
@@ -283,7 +330,7 @@ func (s *Service) deploy(ctx context.Context, cfg *config.ConfigV2, req Request)
 
 func (s *Service) deployRun(ctx context.Context, cfg *config.ConfigV2, res *config.ResourceDef, spec localconn.ProcessSpec, req Request) *OpResult {
 	id := res.ID
-	if err := refusePortConflict(cfg, id); err != nil {
+	if err := s.refusePortConflict(ctx, cfg, id); err != nil {
 		return failed(id, err)
 	}
 	if err := s.refuseSelf(res); err != nil {
@@ -379,7 +426,7 @@ func (s *Service) apply(ctx context.Context, cfg *config.ConfigV2, id string) *O
 
 func (s *Service) applyRun(ctx context.Context, cfg *config.ConfigV2, res *config.ResourceDef, spec localconn.ProcessSpec) *OpResult {
 	id := res.ID
-	if err := refusePortConflict(cfg, id); err != nil {
+	if err := s.refusePortConflict(ctx, cfg, id); err != nil {
 		return failed(id, err)
 	}
 	if err := s.refuseSelf(res); err != nil {

@@ -166,6 +166,18 @@ func TestDevSessionReloadWaitsForPreviousProcess(t *testing.T) {
 	}
 }
 
+func TestDevSessionReloadRefusesStoppedSession(t *testing.T) {
+	res := testDevResource(t)
+	c := New()
+	err := c.Reload(context.Background(), res)
+	if err == nil || !strings.Contains(err.Error(), "reload only restarts a running resource") {
+		t.Fatalf("Reload of stopped dev session = %v, want refusal", err)
+	}
+	if _, pidErr := service.ReadPIDFile(res.ID); pidErr == nil {
+		t.Fatal("Reload of stopped dev session started a process")
+	}
+}
+
 func TestActivateBuiltReplacesOwnedRunningDevSession(t *testing.T) {
 	res := testDevResource(t)
 	c := New()

@@ -278,6 +278,18 @@ func TestAppliedDefinitions(t *testing.T) {
 		if err := storage.SetApplied(ctx, st, "web", "", now); err == nil {
 			t.Fatal("empty digest accepted")
 		}
+		if err := storage.DeleteApplied(ctx, st, "web"); err != nil {
+			t.Fatalf("DeleteApplied: %v", err)
+		}
+		if _, ok, err := storage.Applied(ctx, st, "web"); err != nil || ok {
+			t.Fatalf("after DeleteApplied: ok=%v err=%v", ok, err)
+		}
+		if err := storage.DeleteApplied(ctx, st, "never-existed"); err != nil {
+			t.Fatalf("DeleteApplied missing id: %v", err)
+		}
+		if err := storage.DeleteApplied(ctx, st, ""); err == nil {
+			t.Fatal("empty id accepted by DeleteApplied")
+		}
 	})
 }
 

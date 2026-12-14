@@ -23,12 +23,47 @@ func (c PortConflict) String() string {
 	return fmt.Sprintf("TCP port %d is assigned to multiple local resources: %s; assign distinct ports before activation", c.Port, strings.Join(names, ", "))
 }
 
-// PortConflicts checks local TCP listeners only. Omitted/invalid ports and
-// remote connectors do not compete for this machine's port namespace.
+// ExplicitAutoStartFalse reports whether a resource config explicitly opts out
+// of automatic startup with auto_start: false. Omitting auto_start returns false.
+func ExplicitAutoStartFalse(cfg map[string]any) bool {
+	if cfg == nil {
+		return false
+	}
+	v, ok := cfg["auto_start"]
+	if !ok {
+		return false
+	}
+	switch val := v.(type) {
+	case bool:
+		return !val
+	case string:
+		return strings.EqualFold(strings.TrimSpace(val), "false")
+	default:
+		return false
+	}
+}
+
+// PortConflicts checks local TCP listeners that may be active or auto-started.
+// Omitted/invalid ports, remote connectors, and resources explicitly marked
+// auto_start: false (standby/disabled for cutover) are skipped here; runtime
+// activation still checks live peers with AllPortConflicts.
 func PortConflicts(resources []config.ResourceDef) []PortConflict {
+	return portConflicts(resources, false)
+}
+
+// AllPortConflicts checks all local TCP listeners regardless of auto_start so
+// runtime activation can check whether any peer sharing the port is running.
+func AllPortConflicts(resources []config.ResourceDef) []PortConflict {
+	return portConflicts(resources, true)
+}
+
+func portConflicts(resources []config.ResourceDef, includeExplicitDisabled bool) []PortConflict {
 	ports := map[int64]map[string]config.ResourceDef{}
 	for _, r := range resources {
 		if r.Connector != "local" || r.Type != "process" {
+			continue
+		}
+		if !includeExplicitDisabled && ExplicitAutoStartFalse(r.Config) {
 			continue
 		}
 		port, ok := resourcePort(r)
