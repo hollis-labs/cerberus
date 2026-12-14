@@ -100,3 +100,21 @@ func TestRegistryHealthIncludesGlobalPortAssignments(t *testing.T) {
 		t.Fatal("JSON port collision missed")
 	}
 }
+
+func TestPortConflictsIgnoresExplicitAutoStartFalse(t *testing.T) {
+	resources := []config.ResourceDef{
+		{ID: "old-svc", Type: "process", Connector: "local", Config: map[string]any{"port": 8111, "auto_start": false}},
+		{ID: "new-svc", Type: "process", Connector: "local", Config: map[string]any{"port": 8111, "auto_start": true}},
+	}
+	if conflicts := PortConflicts(resources); len(conflicts) != 0 {
+		t.Fatalf("PortConflicts flagged explicit auto_start:false resource: %+v", conflicts)
+	}
+	if conflicts := AllPortConflicts(resources); len(conflicts) != 1 || len(conflicts[0].Resources) != 2 {
+		t.Fatalf("AllPortConflicts = %+v, want 1 conflict with both resources", conflicts)
+	}
+	// Two resources where neither explicitly disables auto_start still conflict.
+	resources[0].Config = map[string]any{"port": 8111}
+	if conflicts := PortConflicts(resources); len(conflicts) != 1 {
+		t.Fatalf("PortConflicts missed collision when auto_start is omitted: %+v", conflicts)
+	}
+}

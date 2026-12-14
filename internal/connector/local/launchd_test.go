@@ -713,6 +713,29 @@ func TestLaunchdBackendReloadKickstartsLoadedService(t *testing.T) {
 	}
 }
 
+func TestLaunchdBackendReloadRefusesStoppedService(t *testing.T) {
+	runner := &fakeCommandRunner{
+		out: map[string][]byte{
+			"launchctl print gui/501/com.example.app": []byte("state = not running"),
+		},
+		err: map[string]error{},
+	}
+	backend := launchdBackend{
+		runner:  runner,
+		homeDir: func() (string, error) { return "/tmp", nil },
+		uid:     func() int { return 501 },
+	}
+	err := backend.Reload(context.Background(), &domain.Resource{ID: "app"}, ProcessSpec{
+		ServiceName: "com.example.app",
+	})
+	if err == nil || !strings.Contains(err.Error(), "reload only restarts a running service") {
+		t.Fatalf("Reload of stopped launchd service = %v, want refusal", err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("launchctl calls = %d, want 1 (print only)", len(runner.calls))
+	}
+}
+
 func TestLaunchdBackendRemoveRemovesInstallRootAndPlist(t *testing.T) {
 	tmp := t.TempDir()
 	workspace := filepath.Join(tmp, "workspace")

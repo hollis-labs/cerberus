@@ -247,6 +247,9 @@ func TestSuperviseDevSessionLifecycle(t *testing.T) {
 	if !paused(t, l, "web-dev") {
 		t.Fatal("remove did not record the pause")
 	}
+	if _, ok, err := storage.Applied(context.Background(), l.st, "web-dev"); err != nil || ok {
+		t.Fatalf("remove left applied digest: ok=%v err=%v", ok, err)
+	}
 	if _, err := os.Stat(oldPids); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the old tree's pids/ was touched: %v", err)
 	}
@@ -595,5 +598,97 @@ func TestRouteFailureDoesNotApplyWorkload(t *testing.T) {
 	}
 	if pidOf(t, l, r.ID) != 0 {
 		t.Fatal("workload started without route configuration")
+	}
+}
+
+func TestSuperviseReloadRefusesStoppedAndPreservesPause(t *testing.T) {
+	osSvc := config.ResourceDef{
+		ID: "held-svc", Type: "process", Project: "ops", Connector: "local",
+		Config: map[string]any{
+			"mode": "os_service", "supervisor": "systemd_user", "auto_start": false,
+			"command": []any{"/bin/true"},
+		},
+	}
+	dev := devSession("held-dev")
+	l := newLane(t, osSvc, dev)
+
+	// Install, then stop the systemd service.
+	if out := l.do(t, "apply", "held-svc"); !out.Success {
+		t.Fatalf("apply held-svc: %+v", out)
+	}
+	if out := l.do(t, "stop", "held-svc"); !out.Success {
+		t.Fatalf("stop held-svc: %+v", out)
+	}
+	l.manager.mu.Lock()
+	l.manager.calls = nil
+	l.manager.mu.Unlock()
+	if out := l.do(t, "reload", "held-svc"); out.Success || !strings.Contains(out.Error, "reload only restarts a running service") {
+		t.Fatalf("reload stopped os_service = %+v, want refusal", out)
+	}
+	if m := l.manager.mutating(); len(m) != 0 {
+		t.Fatalf("reload of stopped os_service mutated systemd: %v", m)
+	}
+
+	// Start, then stop (pause) the dev session; reload must refuse and leave it paused.
+	if out := l.do(t, "apply", "held-dev"); !out.Success {
+		t.Fatalf("apply held-dev: %+v", out)
+	}
+	if out := l.do(t, "stop", "held-dev"); !out.Success {
+		t.Fatalf("stop held-dev: %+v", out)
+	}
+	if !paused(t, l, "held-dev") {
+		t.Fatal("stop did not pause held-dev")
+	}
+	if out := l.do(t, "reload", "held-dev"); out.Success || !strings.Contains(out.Error, "reload only restarts a running resource") {
+		t.Fatalf("reload stopped dev_session = %+v, want refusal", out)
+	}
+	if !paused(t, l, "held-dev") {
+		t.Fatal("refused reload cleared pause_state on held-dev")
+	}
+}
+
+func TestSupervisePortConflictAllowsStoppedAutoStartFalsePeer(t *testing.T) {
+	oldSvc := config.ResourceDef{
+		ID: "old-svc", Type: "process", Project: "media", Connector: "local",
+		Config: map[string]any{
+			"mode": "os_service", "supervisor": "systemd_user", "auto_start": false,
+			"command": []any{"/bin/true"}, "port": 18111,
+		},
+	}
+	newSvc := config.ResourceDef{
+		ID: "new-svc", Type: "process", Project: "media", Connector: "local",
+		Config: map[string]any{
+			"mode": "os_service", "supervisor": "systemd_user", "auto_start": true,
+			"command": []any{"/bin/true"}, "port": 18111,
+		},
+	}
+	l := newLane(t, oldSvc, newSvc)
+
+	// Starting old-svc (auto_start: false) while new-svc (auto_start: true) is stopped is refused.
+	if out := l.do(t, "apply", "old-svc"); out.Success || !strings.Contains(out.Error, "port 18111") {
+		t.Fatalf("apply old-svc against auto_start:true peer = %+v, want port conflict", out)
+	}
+
+	// Simulate old-svc already running: new-svc must be refused until old-svc stops.
+	l.manager.mu.Lock()
+	l.manager.units["com.hollis-labs.cerberus.media.old-svc.service"] = "active/running"
+	l.manager.mu.Unlock()
+	if out := l.do(t, "apply", "new-svc"); out.Success || !strings.Contains(out.Error, "port 18111") {
+		t.Fatalf("apply new-svc while old-svc is running = %+v, want port conflict", out)
+	}
+
+	// Stop old-svc: now old-svc is stopped and auto_start: false, so new-svc can activate cleanly.
+	if out := l.do(t, "stop", "old-svc"); !out.Success {
+		t.Fatalf("stop old-svc: %+v", out)
+	}
+	if out := l.do(t, "apply", "new-svc"); !out.Success {
+		t.Fatalf("apply new-svc after old-svc stopped = %+v, want success", out)
+	}
+	// Remove new-svc: applied digest must be cleared.
+	if out := l.do(t, "remove", "new-svc"); !out.Success {
+		t.Fatalf("remove new-svc: %+v", out)
+	}
+	if _, ok, err := storage.Applied(context.Background(), l.st, "new-svc"); err != nil || ok {
+		t.Fatalf("remove left applied digest for os_service: ok=%v err=%v", ok, err)
 	}
 }

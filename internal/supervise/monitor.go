@@ -171,7 +171,7 @@ func (m *monitor) check(ctx context.Context, cfg *config.ConfigV2, res config.Re
 		}
 		return
 	}
-	if conflict := refusePortConflict(cfg, res.ID); conflict != nil {
+	if conflict := m.s.refusePortConflict(ctx, cfg, res.ID); conflict != nil {
 		m.lastError[res.ID] = conflict.Error()
 		log.Warn("daemon.resource_monitor.port_conflict", "resource", res.ID, "error", conflict.Error())
 		return

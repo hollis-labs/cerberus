@@ -81,6 +81,17 @@ func Applied(ctx context.Context, st *store.Store, resourceID string) (string, b
 	return d, err == nil, err
 }
 
+// DeleteApplied removes any recorded applied digest for resourceID.
+func DeleteApplied(ctx context.Context, st *store.Store, resourceID string) error {
+	if resourceID == "" {
+		return errors.New("applied definition: empty resource id")
+	}
+	return st.WriteTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		_, err := tx.ExecContext(ctx, tx.Dialect().Rebind(`DELETE FROM applied_definitions WHERE resource_id = ?`), resourceID)
+		return err
+	})
+}
+
 // AppliedCount is how many resources have an applied digest.
 func AppliedCount(ctx context.Context, st *store.Store) (int, error) {
 	var n int
