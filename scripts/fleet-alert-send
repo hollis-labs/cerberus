@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""fleet-alert-send: put one alert in the operator inbox (Messaging recipient alerts@agent-system).
+
+  fleet-alert-send [--kind KIND] [--severity SEV] [--task ID] [--dedup KEY] [--needs-you]
+                   --source NAME --subject TEXT [--body TEXT | stdin] [--to ADDR,ADDR]
+                   [--request] [--ref REF] [--dry-run]
+  fleet-alert-send --flush                            retry the priority alerts kept after a failed send
+  fleet-alert-send [options] [SOURCE] SUBJECT         positional shorthand (one word = subject)
+
+The original arguments (--source, --subject, --body, --to, --request, --ref, --dry-run) behave as
+before, so every existing caller keeps working: kind defaults to system, severity to warn.
+--dry-run checks the key against Messaging /v1/whoami and prints the message; it sends nothing.
+
+kind      decision|approval|blocker|failure|stall|system   (default system)
+severity  info|warn|urgent                                  (default warn)
+--needs-you  the alert waits on Chrispian (implied by decision, approval and blocker)
+
+The message text is one human line, "[source] subject" (plus the body, when given), then one line
+of JSON (schema alert/v1) as the last line. A reader that only shows text shows the top. The task id,
+when given and no --ref is set, is also the message ref ("task:<id>"). The operator inbox (fields, Basalisk mapping, limits) is documented in the private messaging docs (operator-inbox.md).
+
+Environment: FLEET_ALERT_MESSAGING_URL (default http://127.0.0.1:8995), FLEET_ALERT_KEY_FILE
+(default ~/.config/cerberus/otel/fleet-alerts.messaging.key, mode 0600, never printed),
+FLEET_ALERT_TO (default alerts@agent-system), FLEET_ALERT_SOURCE (source when none is given).
+A decision, approval, blocker, stall, urgent or needs-you alert that is refused for the rate limit, or
+not delivered (no answer, HTTP 5xx), is kept in $FLEET_ALERT_SPOOL_DIR/pending (default
+~/.local/state/fleet-alert-send) and retried at the next run and by --flush; the exit code is still 1.
+Exit 0 only when Messaging gave a receipt (queued, held or delivered) for every recipient; 1 for a refusal
+or an answer that is not a receipt (an unknown outcome); 2 when the alert cannot fit the limit.
+"""
+import argparse
+import datetime
+import json
+import os
+import socket
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+KINDS = ("decision", "approval", "blocker", "failure", "stall", "system")
+SEVERITIES = ("info", "warn", "urgent")
+NEEDS_YOU_KINDS = ("decision", "approval", "blocker")
+MAX_TEXT = 4096  # Messaging's default max_text_bytes
+MAX_META = 200   # source, task and dedup key, in characters
+RECEIPT_STATUSES = ("queued", "held", "delivered")  # what Messaging answers to a send it accepted
+
+
+def build(kind, severity, source, subject, task="", dedup="", needs_you=False, body="", now=None):
+    """Return (text, ref, payload). The text fits Messaging's limit; the body, then the subject, is cut to make it."""
+    subject = " ".join(subject.split())
+    body = body.strip()
+    payload = {
+        "schema": "alert/v1",
+        "kind": kind,
+        "severity": severity,
+        "needs_you": bool(needs_you or kind in NEEDS_YOU_KINDS),
+        "source": source,
+        "subject": subject,
+        "at": (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if task:
+        payload["task"] = task
+    if dedup:
+        payload["dedup_key"] = dedup
+
+    def render():
+        head = "[%s] %s" % (source, payload["subject"])
+        if body:
+            head += "\n\n" + body
+        return head + "\n" + json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+
+    text = render()
+    # The body goes first, then the subject; each pass removes at least one character, so the loops end.
+    while len(text.encode()) > MAX_TEXT and body:
+        over = len(text.encode()) - MAX_TEXT
+        body = body[: max(0, len(body) - over - 20)].rstrip()
+        if body:
+            body += "\n... (truncated)"
+        text = render()
+    while len(text.encode()) > MAX_TEXT and len(payload["subject"]) > 1:
+        over = len(text.encode()) - MAX_TEXT
+        payload["subject"] = payload["subject"][: max(1, len(payload["subject"]) - over)]
+        text = render()
+    if len(text.encode()) > MAX_TEXT:
+        raise ValueError("alert metadata (source, task, dedup key) is too long: %d bytes without the subject body; the limit is %d" % (len(text.encode()), MAX_TEXT))
+    return text, ("task:" + task if task else ""), payload
+
+
+def post(url, body, headers, attempts=3, timeout=15):
+    last = None
+    for i in range(attempts):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            last = (e.code, e.read().decode(errors="replace"))
+            if e.code < 500:  # a refusal will not change on retry
+                return last
+        except (urllib.error.URLError, OSError) as e:
+            last = (0, str(e))
+        time.sleep(1 + i)
+    return last
+
+
+PRIORITY_KINDS = ("decision", "approval", "blocker", "stall")
+MAX_SPOOL = 200
+
+
+def is_priority(kind, severity, needs_you):
+    """An alert that must never be dropped: it is spooled and retried when it cannot be delivered."""
+    return kind in PRIORITY_KINDS or severity == "urgent" or bool(needs_you)
+
+
+def new_client_id():
+    """A fresh attempt id, bounded (Messaging allows 128 bytes) and independent of the source text."""
+    return "alert-" + uuid.uuid4().hex
+
+
+def deliver(base, auth, msg):
+    """Send one message. Returns (outcome, detail): ok, refused (detail = reason and text), unknown or transport."""
+    status, out = post(base + "/v1/messages", msg, dict(auth, **{"Content-Type": "application/json"}))
+    if status == 0 or status >= 500:
+        return "transport", "HTTP %s: %s" % (status or "no response", out[:200])
+    if status not in (200, 201, 202):
+        return "refused", "HTTP %s: %s" % (status, out[:200])
+    try:
+        res = json.loads(out)
+    except ValueError:
+        res = None
+    if not isinstance(res, dict):
+        return "unknown", "Messaging answered %s without a receipt" % status
+    if res.get("status") == "refused":
+        return "refused", "%s %s" % (res.get("reason"), res.get("detail", ""))
+    if res.get("status") not in RECEIPT_STATUSES:
+        return "unknown", "status %r is not a receipt" % (res.get("status"),)
+    return "ok", res.get("status")
+
+
+def spool_dir():
+    return os.environ.get("FLEET_ALERT_SPOOL_DIR") or os.path.join(os.path.expanduser("~"), ".local/state/fleet-alert-send")
+
+
+def _write_file(path, msg):
+    tmp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + "." + uuid.uuid4().hex[:6] + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(msg, f)
+    os.chmod(tmp, 0o600)
+    os.rename(tmp, path)  # published whole: a reader never sees half a file
+
+
+def spool(msg):
+    """Keep an undelivered priority alert for a later retry. The caller gives a fresh client_msg_id after a
+    refusal (Messaging remembers a refused id and would answer the same refusal again), and keeps the id when
+    the outcome is uncertain (the message may have been committed, and a retry with the same id is then a replay)."""
+    d = os.path.join(spool_dir(), "pending")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if len([n for n in os.listdir(d) if n.endswith(".json") and not n.startswith(".")]) >= MAX_SPOOL:
+        return False
+    _write_file(os.path.join(d, "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S", time.gmtime()), uuid.uuid4().hex[:8])), msg)
+    return True
+
+
+STALE_CLAIM_SEC = 600
+
+
+def flush(base, auth):
+    """Retry the spooled alerts, oldest first. A file is claimed by renaming it into claimed/ (atomic: of two
+    overlapping runs only one gets it, the other skips it), delivered, then removed; when it still cannot be
+    delivered it goes back to pending/. A refusal for the rate limit gets a fresh client_msg_id before it goes
+    back (the old id is remembered by Messaging as refused); an uncertain outcome keeps its id. A permanent
+    refusal moves to failed/. A claim older than 10 minutes belongs to a run that died and is put back.
+    Stops at the first alert that is still blocked. Returns how many are pending."""
+    root = spool_dir()
+    d, cl = os.path.join(root, "pending"), os.path.join(root, "claimed")
+    if not os.path.isdir(d):
+        return 0
+    os.makedirs(cl, mode=0o700, exist_ok=True)
+    now = time.time()
+    for n in os.listdir(cl):
+        try:
+            if n.endswith(".json") and not n.startswith(".") and now - os.stat(os.path.join(cl, n)).st_mtime > STALE_CLAIM_SEC:
+                os.rename(os.path.join(cl, n), os.path.join(d, n))
+        except OSError:
+            pass  # another run handled it
+    names = sorted(n for n in os.listdir(d) if n.endswith(".json") and not n.startswith("."))
+    for i, n in enumerate(names):
+        claimed = os.path.join(cl, n)
+        try:
+            os.rename(os.path.join(d, n), claimed)
+        except OSError:
+            continue  # another run claimed it
+        try:
+            with open(claimed) as f:
+                msg = json.load(f)
+        except (OSError, ValueError):
+            msg = None
+        if not isinstance(msg, dict):
+            outcome, detail = "refused", "unreadable spool file"
+        else:
+            outcome, detail = deliver(base, auth, msg)
+        if outcome == "ok":
+            os.unlink(claimed)
+            print("fleet-alert-send: delivered a spooled alert (%s)" % n, file=sys.stderr)
+        elif outcome == "refused" and not detail.startswith("rate_limited"):
+            fd = os.path.join(root, "failed")
+            os.makedirs(fd, mode=0o700, exist_ok=True)
+            os.rename(claimed, os.path.join(fd, n))
+            print("fleet-alert-send: spooled alert %s was refused for good (%s); kept in %s" % (n, detail, fd), file=sys.stderr)
+        else:
+            if outcome == "refused" and isinstance(msg, dict):
+                msg["client_msg_id"] = new_client_id()  # a confirmed refusal: the next attempt is a new one
+                _write_file(claimed, msg)
+            os.rename(claimed, os.path.join(d, n))
+            return len(names) - i
+    return 0
+
+
+def connection(home):
+    """(base URL, auth headers, error text)."""
+    base = os.environ.get("FLEET_ALERT_MESSAGING_URL", "http://127.0.0.1:8995").rstrip("/")
+    key_path = os.environ.get("FLEET_ALERT_KEY_FILE", os.path.join(home, ".config/cerberus/otel/fleet-alerts.messaging.key"))
+    try:
+        with open(key_path) as f:
+            key = f.read().strip()
+    except OSError:
+        return base, None, "fleet-alert-send: key file missing: %s" % key_path
+    if not key:
+        return base, None, "fleet-alert-send: key file empty: %s" % key_path
+    return base, {"Authorization": "Bearer " + key}, ""
+
+
+def main(argv=None):
+    home = os.path.expanduser("~")
+    ap = argparse.ArgumentParser(prog="fleet-alert-send", add_help=True)
+    ap.add_argument("--kind", default="system", choices=KINDS)
+    ap.add_argument("--severity", default="warn", choices=SEVERITIES)
+    ap.add_argument("--task", default="")
+    ap.add_argument("--dedup", default="")
+    ap.add_argument("--needs-you", action="store_true")
+    ap.add_argument("--source", default="", help="monitor source name (e.g. backup-monitor)")
+    ap.add_argument("--subject", default=None, help="alert subject line")
+    ap.add_argument("--body", default=None, help="alert body text (reads stdin if omitted and no subject words are given)")
+    ap.add_argument("--to", default=os.environ.get("FLEET_ALERT_TO", "alerts@agent-system"), help="comma-separated recipients")
+    ap.add_argument("--request", action="store_true", help="mark as a request (tracks receipt/reply)")
+    ap.add_argument("--ref", default="", help="optional reference URL or tesseract id")
+    ap.add_argument("--dry-run", action="store_true", help="check the key and print the message; send nothing")
+    ap.add_argument("--flush", action="store_true", help="retry the alerts spooled earlier (exit 1 while any is still pending); sends nothing new")
+    ap.add_argument("words", nargs="*", help="[SOURCE] SUBJECT")
+    a = ap.parse_intermixed_args(argv)
+
+    if a.flush:
+        base, auth, err = connection(home)
+        if err:
+            print(err, file=sys.stderr)
+            return 1
+        try:
+            return 1 if flush(base, auth) else 0
+        except Exception as e:
+            print("fleet-alert-send: spool retry failed: %s" % e, file=sys.stderr)
+            return 1
+
+    words = a.words
+    source, subject = a.source, a.subject
+    if subject is None:
+        if len(words) == 2 and not source:
+            source, subject = words
+        elif len(words) >= 1 and (source or len(words) == 1):
+            subject = " ".join(words)
+        elif len(words) > 2:
+            ap.error("quote the subject: [SOURCE] SUBJECT")
+    elif words:
+        ap.error("give the subject once: --subject or positional")
+    if not source:
+        source = os.environ.get("FLEET_ALERT_SOURCE") or socket.gethostname().split(".")[0]
+    if not subject or not subject.strip():
+        ap.error("a subject is required")
+    body = a.body
+    if body is None:
+        body = sys.stdin.read() if (not sys.stdin.isatty() and not a.dry_run and a.subject is not None) else ""
+
+    for label, v in (("source", source), ("task", a.task), ("dedup key", a.dedup)):
+        if len(v) > MAX_META:
+            ap.error("%s is at most %d characters" % (label, MAX_META))
+    try:
+        text, ref, payload = build(a.kind, a.severity, source, subject, a.task, a.dedup, a.needs_you, body)
+    except ValueError as e:
+        print("fleet-alert-send: %s" % e, file=sys.stderr)
+        return 2
+    ref = a.ref or ref
+    recipients = [x.strip() for x in a.to.split(",") if x.strip()]
+    if not recipients:
+        print("fleet-alert-send: no recipients", file=sys.stderr)
+        return 1
+
+    base, auth, err = connection(home)
+    if err:
+        print(err, file=sys.stderr)
+        return 1
+
+    if a.dry_run:
+        req = urllib.request.Request(base + "/v1/whoami", headers=auth)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                info = json.loads(r.read().decode())
+        except Exception as e:
+            print("fleet-alert-send: whoami failed: %s" % e, file=sys.stderr)
+            return 1
+        print("dry-run ok: from=%s kind=%s to=%s" % (info.get("Address"), info.get("Kind"), a.to))
+        print(text)
+        return 0
+
+    try:
+        flush(base, auth)  # earlier priority alerts that could not be delivered go first
+    except Exception as e:  # the spool must never stop the alert in hand
+        print("fleet-alert-send: spool retry failed: %s" % e, file=sys.stderr)
+    priority = is_priority(a.kind, a.severity, a.needs_you)
+    rc = 0
+    for addr in recipients:
+        msg = {"to": addr, "text": text, "client_msg_id": new_client_id()}
+        if a.request:
+            msg["request"] = True
+        if ref:
+            msg["ref"] = ref
+        outcome, detail = deliver(base, auth, msg)
+        if outcome == "ok":
+            continue
+        rc = 1
+        label = {"refused": "refused for %s: %s", "unknown": "unknown outcome for %s: %s", "transport": "not delivered to %s: %s"}[outcome]
+        print("fleet-alert-send: " + label % (addr, detail), file=sys.stderr)
+        # A refusal for the rate limit, or a send that did not get through, must not lose a decision,
+        # blocker, stall, urgent or needs-you alert: keep it and retry on the next run or --flush.
+        if priority and (outcome in ("transport", "unknown") or (outcome == "refused" and detail.startswith("rate_limited"))):
+            if outcome == "refused":
+                msg["client_msg_id"] = new_client_id()  # Messaging now remembers the old id as refused
+            if spool(msg):
+                print("fleet-alert-send: priority alert for %s spooled for retry (%s)" % (addr, os.path.join(spool_dir(), "pending")), file=sys.stderr)
+            else:
+                print("fleet-alert-send: spool is full (%d): this priority alert was NOT kept" % MAX_SPOOL, file=sys.stderr)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
