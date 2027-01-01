@@ -109,7 +109,7 @@ through `WriteTx`, and nothing writes while a cursor is open (guide section 4).
 ## Registry
 
 `registry.ForRoot(adopt_root)`: the index is `<adopt_root>/registry.yaml`, read and written in place in the old
-format (`version: 1`, pointer entries), because tether sysop reads that file directly. Descriptors stay in their
+format (`version: 1`, pointer entries), because other programs read that file directly. Descriptors stay in their
 owning repos and keep the `cerberus-project/v1` schema unchanged; validation messages are the old ones (`port is 0;
 omit the port field ...`). The only retired directory refused is `<adopt_root>/projects`; `ForRoot` reads no home
 directory and no global `config.yaml`. The home-based constructors (`Default`, `ForConfig`, `IndexPathFor`) stay for
@@ -363,7 +363,7 @@ Defaults are in the manifest. The operator overrides any key in the YAML file na
 | `cerberus.install_root` | `~/.cerberus/apps` | Artifact installs and resource logs, adopted in place (plan section 3). Absolute or `~/`-prefixed. |
 | `cerberus.mode` | `observe` | `observe` (read and report, refuse every mutation, write nothing) or `supervise` (run the mutations through the gate, with the audit chain, policy, approvals and brakes). |
 | `cerberus.self_resource_id` | empty | The resource this process runs as; checked against its systemd unit at start. |
-| `cerberus.adopt_root` | `~/.cerberus` | Files kept in place in the old format because other programs read them: the registry index `registry.yaml` (tether sysop reads it). Absolute or `~/`-prefixed. |
+| `cerberus.adopt_root` | `~/.cerberus` | Files kept in place in the old format because other programs read them: the registry index `registry.yaml`. Absolute or `~/`-prefixed. |
 | `cerberus.cli_key_file` | `~/.config/cerberus/cli.key` | The API key the CLI presents as a bearer to `http://<httphost.addr>/api`. Created offline (`cerberus identity key create --out`). |
 | `cerberus.build.install_after_build` | `true` | The global default of whether `resource deploy` runs `make install` after a successful build (the old `config.yaml` `build.install_after_build`). A resource's own `install_after_build` and the CLI's `--install-after-build` override it. |
 | `cerberus.fleet.repo_roots` | `["~/dev"]` | Directories the fleet inventory searches for local checkouts (go.mod), to say how far each running build is behind its default branch (main's `CERBERUS_FLEET_REPO_ROOTS`). |

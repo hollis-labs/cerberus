@@ -12,11 +12,11 @@ import (
 )
 
 // The registry verbs: `register <path>`, `deregister <owner>`, `registry list` and `registry
-// health` (old cmd/cerberus cmd_registry.go), with the old arguments and output. Tether sysop
-// runs `cerberus register <tmp.yaml>`.
+// health` (old cmd/cerberus cmd_registry.go), with the old arguments and output. Other clients
+// run `cerberus register <tmp.yaml>`.
 //
 // They read and write <adopt_root>/registry.yaml in place, directly, as the old CLI did, not
-// through the server: the index is a pointer file shared with the old build and tether sysop
+// through the server: the index is a pointer file shared with the old build and other clients
 // (adopted in place, old's format), the serving Cerberus reads it fresh on every request, and
 // old's CLI wrote it in-process with no gate and no audit record, whether or not the daemon ran.
 // Keeping that keeps old's semantics: registering works with the server down (declaring a

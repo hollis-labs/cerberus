@@ -9,7 +9,7 @@ import (
 
 // The legacy-route shapes (docs/substrate-port/legacy-routes.md). Each type has the fields, JSON
 // names and omitempty rules of the old build's internal/cerbapi type of the same name (dto.go
-// and host_service.go on main), so tachyon and tether sysop read the same bodies. The golden
+// and host_service.go on main), so its other clients read the same bodies. The golden
 // tests in legacy_golden_test.go hold them to bodies generated from the old types.
 
 // ActivationArtifact is the old connector/local type of the same name.

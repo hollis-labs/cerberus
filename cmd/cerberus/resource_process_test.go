@@ -38,7 +38,7 @@ func TestRunbookD7ResourceApplyStartsTheDevSession(t *testing.T) {
 	if err := os.WriteFile(desc, []byte(descriptor), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The registry is written by the new CLI's own register, as tether sysop does.
+	// The registry is written by the new CLI's own register, as other clients do.
 	if code, out := runWithStdin(t, s, "", "register", desc); code != 0 || !strings.Contains(out, "registered: demo [cerberus-project/v1]") {
 		t.Fatalf("cerberus register: %d %s", code, out)
 	}

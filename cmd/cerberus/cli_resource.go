@@ -21,7 +21,7 @@ import (
 // <id>`, `resource plan <id> <verb>` and `resource logs <id>` (cmd/cerberus cmd_resource.go on
 // main), with the old flags and output, as thin clients over the legacy routes L6, L7 and L8
 // (POST /api/resources/{id}/{verb}, GET /api/resources/{id}/logs) with the CLI's key. Runbook
-// D7 runs `resource apply <id> --ack`; tachyon and tether sysop call the same verbs.
+// D7 runs `resource apply <id> --ack`; tachyon calls the same verbs.
 //
 // What the old in-process path did with the daemon down is gone: the verbs need the serving
 // Cerberus, which records every attempt. A policy approval is decided by any principal holding

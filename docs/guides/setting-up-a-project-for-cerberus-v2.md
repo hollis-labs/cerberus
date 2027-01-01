@@ -523,7 +523,7 @@ build_strategy:
   env_prefix: [mise, --no-config, exec, node@22.12.0, --]
   rules:
     target: build
-    output: ./tangent
+    output: ./myapp
 ```
 
 `rules.output` is required when deploying a built `run_from: artifact` resource.

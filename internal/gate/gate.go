@@ -603,7 +603,7 @@ func approvalReference(a approval.Approval) *ApprovalRef {
 
 // ApproveWith is how a is decided, for a caller told to wait for it: by any principal holding
 // cerberus.approve, on any surface. internal/approval is shared with main, so its
-// approval.Approval.ApproveWith is replaced here. Tachyon and tether sysop display approve_with
+// approval.Approval.ApproveWith is replaced here. Clients display approve_with
 // (or pass the body through) and do not parse it.
 func ApproveWith(a approval.Approval) string {
 	if a.Approvers > 1 {
