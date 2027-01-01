@@ -107,7 +107,7 @@ func TestForRootLoadsAV1DescriptorUnchanged(t *testing.T) {
 }
 
 // An existing old-format index is read in place, and a register adds to it without losing
-// the entries it already had (tether sysop reads the same file).
+// the entries it already had (other programs read the same file).
 func TestForRootKeepsAnExistingIndex(t *testing.T) {
 	sandboxHome(t)
 	adopt := t.TempDir()

@@ -127,11 +127,11 @@ Registration creates no fire and sends no effect. Updates keep the existing
 current-payload/claim/permit, plan/send-CAS, shared concurrency and uncertain-no-
 replay fences.
 
-## Upgrade fragments ingest scheduling
+## Upgrade ingest scheduling
 
-CW-20260930-0056 identifies fragments-engine's pre-CAS v0.1.0 Store and the loss
+CW-20260930-0056 identifies the ingest app's pre-CAS v0.1.0 Store and the loss
 window between advancing `next_run` and completing ingest. Keep ingest activation
-embedded: its ingest state and execution policy belong to fragments-engine.
+embedded: its ingest state and execution policy belong to the ingest app.
 The current published implementation used by Cerberus is
 `github.com/hollis-labs/libs/core/util/scheduler` and `scheduler/sqlstore` at util/v0.4.0.
 A consumer adoption should verify its current tree and the selected published
@@ -151,7 +151,7 @@ admission transaction. Confirm restart recovery, simultaneous claims, bounded
 retry/backoff, terminal history and prune fences using injected clocks and the
 library conformance fixtures. Decide how old due occurrences enter the new store
 before migration; do not silently treat advanced cursors as completed ingest.
-This guide changes neither fragments-engine's code nor its live scheduler.
+This guide changes neither the ingest app's code nor its live scheduler.
 
 ## Upgrade host timed activation
 

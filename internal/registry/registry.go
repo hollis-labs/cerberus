@@ -35,7 +35,7 @@ func New(indexPath string) *Registry {
 }
 
 // ForRoot is the registry the Substrate build uses: its index is <adoptRoot>/registry.yaml,
-// read and written in place in the old format (tether sysop reads the same file), and the only
+// read and written in place in the old format (other programs read the same file), and the only
 // retired directory it refuses is <adoptRoot>/projects. It reads no home directory and no
 // global config.yaml.
 func ForRoot(adoptRoot string) *Registry {

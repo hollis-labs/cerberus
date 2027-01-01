@@ -4,7 +4,7 @@
 // refuses a route whose scope is not one of Scopes.
 //
 // The legacy-route set (docs/substrate-port/legacy-routes.md) keeps the old socket API's paths,
-// queries and bodies under /api for tachyon and tether sysop.
+// queries and bodies under /api for its existing clients.
 package api
 
 import (

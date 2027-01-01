@@ -22,7 +22,7 @@
 // ExecStart and log paths into it, so moving it would rewrite and restart every unit
 // (docs/substrate-port-plan.md, section 3). adopt_root holds the files kept in place in the
 // old format because other programs read them directly: today the registry index
-// registry.yaml, which tether sysop reads. A leading "~/" is the user's home directory.
+// registry.yaml, which other programs read. A leading "~/" is the user's home directory.
 //
 // mode is observe while the old build still supervises (plan section 7.2 C): the new build reads
 // descriptors and unit states and refuses every mutation. supervise arrives with slice 5.
