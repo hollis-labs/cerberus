@@ -1,0 +1,6 @@
+[Unit]
+Description=Retry priority alerts that fleet-alert-send could not deliver (operator inbox)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/fleet-alert-send --flush
