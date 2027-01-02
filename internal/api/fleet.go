@@ -46,6 +46,9 @@ type FleetStageBody struct {
 
 func (a *API) fleetRoutes() []Route {
 	return []Route{
+		{http.MethodPost, "/api/fleet/ssh/plan", ScopeRead, a.fleetSSH("plan", hostmon.OpFleetSSHPlan)},
+		{http.MethodPost, "/api/fleet/ssh/check", ScopeRead, a.fleetSSH("check", hostmon.OpFleetSSHCheck)},
+		{http.MethodPost, "/api/fleet/ssh/sync", ScopeAdmin, a.fleetSSH("sync", hostmon.OpFleetSSHSync)},
 		{http.MethodGet, "/api/fleet/inventory", ScopeRead, a.fleetInventory},
 		{http.MethodPost, "/api/fleet/stage-probe", ScopeAdmin, a.fleetStageProbe},
 	}
@@ -135,4 +138,40 @@ func (a *API) fleetStageProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeScoped(ctx, w, out)
+}
+
+type FleetSSHBody struct {
+	Hosts        string `json:"hosts,omitempty"`
+	Acknowledged bool   `json:"acknowledged,omitempty"`
+	ApprovalID   string `json:"approval_id,omitempty"`
+}
+
+func (a *API) fleetSSH(action, op string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if a.o.Fleet == nil || action == "sync" && a.o.Gate == nil {
+			apierr.Write(w, http.StatusConflict, "fleet_unavailable", "fleet SSH operation unavailable in this mode", nil)
+			return
+		}
+		var body FleetSSHBody
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || (body.Hosts != "" && len(splitHosts(body.Hosts)) == 0) {
+			hostErr(w, fmt.Errorf("%w: invalid fleet SSH request", hostmon.ErrInvalid))
+			return
+		}
+		ctx := GateContext(r.Context())
+		run := func() (any, error) {
+			return a.o.Fleet.SSH(ctx, action, splitHosts(body.Hosts), body.Acknowledged, body.ApprovalID)
+		}
+		if action != "sync" {
+			a.recordedRead(w, r, op, map[string]any{"hosts": body.Hosts}, run)
+			return
+		}
+		out, err := run()
+		if err != nil {
+			hostErr(w, err)
+			return
+		}
+		writeScoped(ctx, w, out)
+	}
 }

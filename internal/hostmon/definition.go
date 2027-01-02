@@ -33,6 +33,9 @@ const (
 	OpComponentHistory = "component_history"
 	OpFleetSnapshot    = "fleet_snapshot"
 	OpFleetInventory   = "fleet_inventory"
+	OpFleetSSHSync     = "fleet_ssh_sync"
+	OpFleetSSHPlan     = "fleet_ssh_plan"
+	OpFleetSSHCheck    = "fleet_ssh_check"
 	OpFleetStageProbe  = "fleet_stage_probe"
 )
 
@@ -80,6 +83,9 @@ func HostDefinition() contract.Definition {
 			contract.Field("hosts", contract.StringSchema("Comma-separated host names; empty is every host.")),
 			contract.Field("role", contract.StringSchema("Only hosts with this role.")),
 			contract.Field("refresh", map[string]any{"type": "boolean", "description": "Bypass the one-minute cache."})),
+		read(OpFleetSSHPlan, "Preview managed SSH files.", nil, contract.Field("hosts", contract.StringSchema("Selected hosts."))),
+		read(OpFleetSSHCheck, "Verify SSH access between fleet hosts.", nil, contract.Field("hosts", contract.StringSchema("Selected hosts."))),
+		write(OpFleetSSHSync, "host", "", "Back up and synchronize managed SSH files.", contract.Field("hosts", contract.StringSchema("Selected hosts."))),
 		write(OpFleetStageProbe, "host", "", "Copy this cerberus build to hosts as their fleet probe (~/.local/share/cerberus/fleet-probe/cerberus). Skips hosts of another platform and hosts already at this build.",
 			contract.Field("hosts", contract.StringSchema("Comma-separated host names; empty is every host.")),
 			contract.Field("role", contract.StringSchema("Only hosts with this role."))),

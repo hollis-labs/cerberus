@@ -60,3 +60,31 @@ func TestFleetTools(t *testing.T) {
 		t.Fatalf("a refused call reached the route: %v", got[n:])
 	}
 }
+
+func TestFleetSSHTools(t *testing.T) {
+	app := mcpApp(t)
+	var path string
+	var input api.FleetSSHBody
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.Method + " " + r.URL.Path
+		input = api.FleetSSHBody{}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+		}
+		_, _ = w.Write([]byte(`{"ok":2,"failures":[]}`))
+	})
+	if err := cmcp.Register(app, cmcp.MuxBackend{Handler: h}); err != nil {
+		t.Fatal(err)
+	}
+	cs := connect(t, app, stdioScopes)
+	for _, action := range []string{"plan", "sync", "check"} {
+		args := map[string]any{"hosts": "sample"}
+		if action == "sync" {
+			args["acknowledged"] = true
+		}
+		out, failed := call(t, cs, "cerberus_fleet_ssh_"+action, args)
+		if failed || !strings.Contains(out, `"ok": 2`) || input.Hosts != "sample" || input.Acknowledged != (action == "sync") || path != "POST /api/fleet/ssh/"+action {
+			t.Fatalf("%s %+v %s", path, input, out)
+		}
+	}
+}
