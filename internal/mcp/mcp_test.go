@@ -233,6 +233,67 @@ func TestServedCatalogIsMain(t *testing.T) {
 // input schema and hints. Adding a tool beyond main means adding it here, after review; main's
 // catalog is never regenerated from this build.
 var reviewedAdditions = map[string]string{
+	"cerberus_fleet_ssh_check": `{
+  "name": "cerberus_fleet_ssh_check",
+  "description": "Run fixed SSH checks between fleet members, including pairs touching selected hosts.",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "hosts": {
+        "type": "string",
+        "description": "Comma-separated registered names. Defaults to all."
+      }
+    }
+  },
+  "read_only_hint": true,
+  "destructive_hint": false,
+  "idempotent_hint": true,
+  "open_world_hint": true
+}`,
+	"cerberus_fleet_ssh_sync": `{
+  "name": "cerberus_fleet_ssh_sync",
+  "description": "Back up and update SSH files on selected fleet members.",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "hosts": {
+        "type": "string",
+        "description": "Comma-separated registered names. Defaults to all."
+      },
+      "acknowledged": {
+        "type": "boolean",
+        "description": "Required to change SSH files."
+      },
+      "approval_id": {
+        "type": "string"
+      }
+    }
+  },
+  "read_only_hint": false,
+  "destructive_hint": true,
+  "idempotent_hint": true,
+  "open_world_hint": true
+}`,
+	"cerberus_fleet_ssh_plan": `{
+  "name": "cerberus_fleet_ssh_plan",
+  "description": "Preview changes to managed SSH files.",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "hosts": {
+        "type": "string",
+        "description": "Comma-separated registered names. Defaults to all."
+      }
+    }
+  },
+  "read_only_hint": true,
+  "destructive_hint": false,
+  "idempotent_hint": true,
+  "open_world_hint": true
+}`,
 	// Grant-based authority: any principal holding cerberus.approve decides an approval, MCP
 	// included (POST /api/approvals/{id}/decide, scope cerberus.approve).
 	"cerberus_approval_decide": `{

@@ -9,6 +9,8 @@ choose where work goes, and no behavior differs by a host's `role` or labels.
 
 ## hosts.yaml
 
+See [Fleet SSH](fleet.md#fleet-ssh) for optional `fleet_ssh` settings and access checks.
+
 Declared data lives in `~/.cerberus/hosts.yaml`, outside every repo. A missing
 file is an empty registry. Unknown keys are an error.
 

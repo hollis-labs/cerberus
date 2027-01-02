@@ -6,3 +6,8 @@
 credentials-in-url internal/fleetprobe/fleetprobe_test.go test fixture: a fake credential-shaped string that exercises redaction or secret detection; not a real credential
 home-path-macos internal/fleetprobe/fleetprobe_test.go test fixture home path (a made-up user directory); not a real user
 secret-assignment internal/opsref/opsref.go the default path of the token file the Ops sink reads; a file path, not a credential
+
+# Checked against the operator inventory. These are standard network ranges and examples.
+internal-ip internal/fleetssh/fleet.go RFC 6598 and RFC 1918 prefix constants for source filtering
+internal-ip internal/fleetssh/fleet_test.go synthetic registry and private prefix fixtures
+internal-ip docs/fleet.md fictional addresses for the example fleet

@@ -222,3 +222,18 @@ func TestFleetStageProbeIsAGatedWrite(t *testing.T) {
 		t.Fatalf("observe mode: %d %s", code, body)
 	}
 }
+
+func TestFleetSSHWriteGate(t *testing.T) {
+	w := newHostWorld(t)
+	g := gatetest.New(t, gatetest.Options{})
+	a := w.api(t, g)
+	a.o.Fleet, _ = fleetOf(t, g)
+	for body, want := range map[string]int{`{}`: 409, `{"acknowledged":true,"host":"sample"}`: 400, `{"acknowledged":true,"hosts":" , "}`: 400, `{"acknowledged":true}`: 400} {
+		if code, msg := send(t, a, apiKey, "POST", "/api/fleet/ssh/sync", body); code != want {
+			t.Fatalf("%s: %d %s", body, code, msg)
+		}
+	}
+	if !strings.Contains(recordedOps(g), "host.fleet_ssh_sync") {
+		t.Fatal(recordedOps(g))
+	}
+}

@@ -78,8 +78,8 @@ func TestMCPStdioCreatesNothingAndForwardsToServe(t *testing.T) {
 	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	tools, _ := answer(2)["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 74 {
-		t.Fatalf("tools/list: %d tools, want main's 73 and cerberus_approval_decide", len(tools))
+	if len(tools) != 77 {
+		t.Fatalf("tools/list: %d tools, want main's 73 plus approval_decide and three fleet SSH tools", len(tools))
 	}
 	send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cerberus_resource_list","arguments":{}}}`)
 	res, _ := answer(3)["result"].(map[string]any)

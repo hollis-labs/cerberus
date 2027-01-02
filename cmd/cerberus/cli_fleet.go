@@ -55,12 +55,13 @@ func (c *cerberus) fleetCommand() *cobra.Command {
 		Long: `Fleet commands report what runs on a host and its build provenance.
 
 Subcommands:
+  ssh          plan, sync and check fleet SSH access
   probe        report this host's running services and installed binaries
   inventory    what runs on every host, how far behind main, and drift
   stage-probe  copy this build to hosts as their fleet probe (a write; --ack)
   audit        provenance findings across the fleet, marking what is new`,
 	}
-	group.AddCommand(c.fleetProbeCommand(), fleetInventoryCommand(client), fleetStageProbeCommand(client), c.fleetAuditCommand(client))
+	group.AddCommand(fleetSSHCommand(client), c.fleetProbeCommand(), fleetInventoryCommand(client), fleetStageProbeCommand(client), c.fleetAuditCommand(client))
 	return group
 }
 

@@ -8,6 +8,10 @@ This file is backfilled from the git log on a good-faith basis, not exhaustively
 
 ## [Unreleased]
 
+### Added
+
+- **Fleet SSH** (proposed v0.6.0-beta.1, 2027-01-02, CW-20270102-0008). Preview and synchronize private SSH access from the host registry and verify access between pairs through the CLI, API and MCP.
+
 ### Fixed
 
 - **`resource reload` no longer starts stopped/held services.** Systemd, launchd and dev-session reload now refuse when the target resource is not active (requiring an explicit `resource apply`), and a refused reload on a dev session preserves its `pause_state`.

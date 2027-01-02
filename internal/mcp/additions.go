@@ -16,7 +16,7 @@ import (
 // (TestServedCatalogIsMain checks main's 73 unchanged and these exactly, schema and all). Main's
 // catalog stays the dump of main; a tool is added here, never by regenerating main-catalog.json.
 func Additions() []Def {
-	return []Def{approvalDecideDef()}
+	return append([]Def{approvalDecideDef()}, fleetSSHDefs()...)
 }
 
 // ApprovalDecideTool decides a pending approval: any principal holding cerberus.approve may, on

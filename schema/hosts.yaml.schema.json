@@ -33,6 +33,21 @@
       "items": {
         "$ref": "#/$defs/component"
       }
+    },
+    "fleet_ssh": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "user": {
+          "type": "string"
+        },
+        "lan": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   },
   "required": [
@@ -570,6 +585,30 @@
             },
             "interval": {
               "type": "string"
+            }
+          }
+        },
+        "fleet_ssh": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "identity": {
+              "type": "string"
+            },
+            "extra": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "inbound_only": {
+              "type": "boolean"
             }
           }
         }

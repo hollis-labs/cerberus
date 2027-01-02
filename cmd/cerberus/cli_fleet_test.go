@@ -28,6 +28,8 @@ func fleetServer(t *testing.T, inv hostmon.FleetInventory) (func() (*apiClient, 
 		body, _ := io.ReadAll(r.Body)
 		seen = append(seen, r.Method+" "+r.URL.RequestURI()+" "+string(body))
 		switch r.URL.Path {
+		case "/api/fleet/ssh/check", "/api/fleet/ssh/sync", "/api/fleet/ssh/plan":
+			_, _ = io.WriteString(w, `{"ok":2,"failures":[]}`)
 		case "/api/fleet/inventory":
 			_ = json.NewEncoder(w).Encode(inv)
 		case "/api/fleet/stage-probe":
@@ -169,5 +171,26 @@ func TestFleetAuditVerb(t *testing.T) {
 	reports, _ := os.ReadDir(filepath.Join(state, "reports"))
 	if len(reports) == 0 {
 		t.Fatal("no report kept")
+	}
+}
+
+func TestFleetSSHVerbs(t *testing.T) {
+	client, seen := fleetServer(t, fleetFixture())
+	if _, err := runFleet(t, fleetSSHCommand(client), "sync"); err == nil || len(*seen) != 0 {
+		t.Fatal("unacknowledged sync")
+	}
+	for _, action := range []string{"plan", "sync", "check"} {
+		args := []string{action, "--host", "alpha", "beta", "--json"}
+		if action == "sync" {
+			args = append(args, "--ack")
+		}
+		out, err := runFleet(t, fleetSSHCommand(client), args...)
+		if err != nil || !json.Valid([]byte(out)) || !strings.Contains(out, `"ok":2`) {
+			t.Fatalf("%s %v", out, err)
+		}
+		req := (*seen)[len(*seen)-1]
+		if !strings.HasPrefix(req, "POST /api/fleet/ssh/"+action+" ") || !strings.Contains(req, `"hosts":"alpha,beta"`) || strings.Contains(req, `"acknowledged":true`) != (action == "sync") {
+			t.Fatal(req)
+		}
 	}
 }
