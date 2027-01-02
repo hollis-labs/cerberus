@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -67,7 +68,15 @@ type apiBackend struct{ c *apiClient }
 // Do calls /api; a refusal comes back as the tool's structured refusal, except a refused key,
 // whose message names the key file.
 func (b apiBackend) Do(ctx context.Context, method, path string, in, out any) error {
-	err := b.c.do(ctx, method, path, in, out)
+	// Pair checks and multi-host previews can exceed the normal 30s
+	// request budget. Keep the shared client unchanged for concurrent tools.
+	client := b.c
+	if strings.HasPrefix(path, "/fleet/ssh/") {
+		scoped := *client
+		scoped.http = &http.Client{Transport: client.http.Transport, Timeout: fleetTimeout}
+		client = &scoped
+	}
+	err := client.do(ctx, method, path, in, out)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status != http.StatusUnauthorized {
 		return &cmcp.Refusal{Status: ae.Status, Code: ae.Code, Message: ae.Message, Approval: ae.Approval}
