@@ -217,3 +217,25 @@ func TestWriteIntent(t *testing.T) {
 		t.Fatal("write intent")
 	}
 }
+
+// Fleet SSH settings come from the private companion file next to hosts.yaml. Without a usable
+// one the verbs refuse before any machine is contacted.
+func TestFleetSSHNeedsCompanionFile(t *testing.T) {
+	path := fleetHostsFile(t, "version: 1\nhosts:\n  - {name: w1}\n")
+	prober, err := NewProber(ProbeOptions{HostsPath: path, StatePath: filepath.Join(t.TempDir(), "hosts.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &Fleet{Prober: prober, LocalHost: func(hosts.Host) bool { return false }}
+	if _, err := f.SSH(t.Context(), "plan", nil, false, ""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "fleet-ssh.yaml") {
+		t.Fatalf("missing companion: %v", err)
+	}
+	companion := filepath.Join(filepath.Dir(path), "fleet-ssh.yaml")
+	//nolint:gosec // Fixed test fixture under a temporary directory.
+	if err := os.WriteFile(companion, []byte("version: 1\nuser: sample\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.SSH(t.Context(), "plan", nil, false, ""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("loose companion: %v", err)
+	}
+}

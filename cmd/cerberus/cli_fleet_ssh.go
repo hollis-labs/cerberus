@@ -48,6 +48,9 @@ func fleetSSHCommand(client func() (*apiClient, error)) *cobra.Command {
 							fmt.Fprintln(w, "  rollback on", r.Name, r.Rollback)
 						}
 					}
+					for _, note := range out.Notes {
+						fmt.Fprintln(w, "note", note)
+					}
 					for _, failure := range out.Failures {
 						fmt.Fprintln(w, "FAIL", failure)
 					}

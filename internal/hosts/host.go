@@ -176,7 +176,6 @@ type Cost struct {
 
 // Host is the declared record, as written in hosts.yaml.
 type Host struct {
-	FleetSSH *SSHMember `yaml:"fleet_ssh,omitempty" json:"-"`
 	// Identity.
 	Name        string            `yaml:"name" json:"name"`
 	Hostname    string            `yaml:"hostname,omitempty" json:"hostname,omitempty"`
@@ -212,8 +211,7 @@ type Host struct {
 
 // File is the shape of hosts.yaml.
 type File struct {
-	FleetSSH *FleetSSH `yaml:"fleet_ssh,omitempty"`
-	Version  int       `yaml:"version"`
+	Version int `yaml:"version"`
 	// ExtraRoles and ExtraProviders extend the known vocabularies: a role or
 	// provider outside the built-in set is accepted only when listed here.
 	ExtraRoles     []string `yaml:"extra_roles,omitempty"`
@@ -233,17 +231,3 @@ var KnownRoles = []string{"hub", "operator", "worker", "builder", "service"}
 // KnownProviders are the built-in providers; a provider plugin id is added
 // through File.ExtraProviders.
 var KnownProviders = []string{"homelab"}
-
-// FleetSSH opts this registry into fleet SSH management.
-type FleetSSH struct {
-	User string   `yaml:"user"`
-	LAN  []string `yaml:"lan,omitempty"`
-}
-
-// SSHMember overrides the default full membership and standard identity.
-type SSHMember struct {
-	Aliases  []string `yaml:"aliases,omitempty" json:"aliases,omitempty"`
-	Identity string   `yaml:"identity,omitempty" json:"identity,omitempty"`
-	Extra    []string `yaml:"extra,omitempty" json:"extra,omitempty"`
-	Inbound  bool     `yaml:"inbound_only,omitempty" json:"inbound_only,omitempty"`
-}

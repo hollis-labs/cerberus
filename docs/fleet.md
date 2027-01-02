@@ -234,37 +234,41 @@ change that removes or redefines a field bumps it.
 ## Fleet SSH
 
 Use `cerberus fleet ssh` to manage mutual SSH access for a private fleet.
-Opt in by setting `fleet_ssh` in the serving process's private
-[hosts.yaml](hosts.md). **All registered hosts participate.** Review the
-registry first. The serving account must already be able to use batch
-OpenSSH by name, with verified host keys. These commands use the account's
-OpenSSH configuration so the check exercises the same path a shell uses.
-Each member needs Python 3.8+, OpenSSH, the same account name and a readable
-Ed25519 host public key. Use a compatible build for all registry readers.
+**Every host in [hosts.yaml](hosts.md) participates**, so review the registry
+first. Membership stays in `hosts.yaml` and is unchanged by this feature: every
+Cerberus reader of that file keeps working. The SSH settings live in a private
+companion file, `fleet-ssh.yaml`, in the same folder as `hosts.yaml` (normally
+`~/.cerberus/`). It is read by the serving process, must be mode 0600 and is
+refused otherwise. Keep it out of every repo.
+
+The serving account must already be able to use batch OpenSSH by name, with
+verified host keys. These commands use the account's OpenSSH configuration so
+the check exercises the same path a shell uses. Each member needs Python 3.8+,
+OpenSSH, the same account name and a readable Ed25519 host public key.
 
 ```yaml
+# ~/.cerberus/fleet-ssh.yaml
 version: 1
-fleet_ssh:
-  user: example
-  lan: [10.9.8.0/24]
-hosts:
-  - name: alpha
-    tailnet_ip: 100.64.0.10
-    fleet_ssh:
-      aliases: [first]
-      identity: id_example
-      extra: [id_other]
-  - name: beta
-    tailnet_ip: 100.64.0.11
-    fleet_ssh:
-      inbound_only: true
+user: example
+lan: [10.9.8.0/24]
+hosts:            # keyed by the registered host name; all keys are optional
+  alpha:
+    aliases: [first]
+    identity: id_example
+    extra: [id_other]
+  beta:
+    inbound_only: true
 ```
 
-An ordinary host needs only its name and unique tailnet IP. Use identity
-basenames under `~/.ssh` with matching Ed25519 public files. Extra public
-identities receive the same grants. An inbound-only member receives only
-the authorized keys block, contributes no identity and originates no checks.
-Grants allow tailnet ranges, loopback and optional private LAN prefixes.
+`hosts.yaml` supplies each member's name and unique `tailnet_ip`. A host with
+no entry in the companion file is an ordinary full member (default identity
+`id_ed25519`, no aliases); `plan`, `sync` and `check` print a `note` for it.
+An entry whose name is not in `hosts.yaml` is an error, because a misspelled
+name would leave the real host on defaults. Use identity basenames under
+`~/.ssh` with matching Ed25519 public files. Extra public identities receive the
+same grants. An inbound-only member receives only the authorized keys block,
+contributes no identity and originates no checks. Grants allow tailnet ranges,
+loopback and optional private LAN prefixes.
 
 ```sh
 cerberus fleet ssh plan
@@ -275,9 +279,10 @@ cerberus fleet ssh check --json
 Plan lists changed files without writing. Missing public identities prevent
 a complete preview. On a pristine host with no identity, acknowledged sync
 can initialize the default id_ed25519. Existing identities are never replaced.
-Back up the registry before editing. Add a machine there, sync the whole
-fleet, then check. To remove one, clean up its managed blocks locally before
-removing the registry entry and syncing the remaining members.
+Back up both files before editing. To add a machine, add it to `hosts.yaml`
+(and to `fleet-ssh.yaml` only if it needs settings), sync the whole fleet, then
+check. To remove one, clean up its managed blocks locally, remove it from both
+files and sync the remaining members.
 
 Positional names or repeated `--host` limit plan and sync destinations.
 Each managed block still describes the entire fleet. Sync replaces old

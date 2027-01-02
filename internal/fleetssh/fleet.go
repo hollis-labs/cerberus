@@ -29,6 +29,8 @@ type Report struct {
 	OK       int      `json:"ok"`
 	Failures []string `json:"failures"`
 	Stamp    string   `json:"stamp,omitempty"`
+	// Notes report hosts present in hosts.yaml and absent from fleet-ssh.yaml.
+	Notes []string `json:"notes,omitempty"`
 }
 
 type Result struct {
@@ -79,16 +81,29 @@ func invoke(ctx context.Context, p peer, req request, out any) error {
 
 var safe = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
-func members(file *hosts.File, names []string, local func(hosts.Host) bool) ([]peer, string, error) {
-	cfg := file.FleetSSH
+func members(file *hosts.File, cfg *Config, names []string, local func(hosts.Host) bool) ([]peer, string, []string, error) {
 	if cfg == nil || !safe.MatchString(cfg.User) || len(file.Hosts) == 0 {
-		return nil, "", errors.New("configure fleet_ssh.user and hosts in hosts.yaml")
+		return nil, "", nil, errors.New("configure user in fleet-ssh.yaml and hosts in hosts.yaml")
+	}
+	registered := map[string]bool{}
+	for _, h := range file.Hosts {
+		registered[h.Name] = true
+	}
+	unlisted, unknown := cfg.mismatch(registered)
+	if len(unknown) > 0 {
+		// An entry for a host the registry lacks is usually a misspelled name,
+		// which would silently leave that host with default settings.
+		return nil, "", nil, fmt.Errorf("fleet-ssh.yaml names hosts missing from hosts.yaml: %s", strings.Join(unknown, ", "))
+	}
+	var notes []string
+	for _, name := range unlisted {
+		notes = append(notes, name+": in hosts.yaml but not in fleet-ssh.yaml; joined as a default full member")
 	}
 	from := []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
 	for _, s := range cfg.LAN {
 		n, err := netip.ParsePrefix(s)
 		if err != nil || !n.Addr().IsPrivate() || n != n.Masked() || !privateSubnet(n) {
-			return nil, "", errors.New("fleet_ssh.lan requires private network prefixes")
+			return nil, "", nil, errors.New("fleet-ssh.yaml lan requires private network prefixes")
 		}
 		from = append(from, s)
 	}
@@ -101,21 +116,18 @@ func members(file *hosts.File, names []string, local func(hosts.Host) bool) ([]p
 	}
 	sources := 0
 	for _, h := range file.Hosts {
-		var m hosts.SSHMember
-		if h.FleetSSH != nil {
-			m = *h.FleetSSH
-		}
+		m := cfg.Hosts[h.Name]
 		p := peer{name: h.Name, ip: h.TailnetIP, names: append([]string{h.Name}, m.Aliases...), local: local(h), selected: len(names) == 0 || wanted[h.Name]}
 		delete(wanted, h.Name)
 		// hosts.Load validates the tailnet range.
 		if p.ip == "" || seen[p.ip] {
-			return nil, "", errors.New("each fleet member needs a distinct tailnet_ip")
+			return nil, "", nil, errors.New("each fleet member needs a distinct tailnet_ip")
 		}
 		seen[p.ip] = true
 		for _, name := range p.names {
 			k := strings.ToLower(name)
 			if !safe.MatchString(name) || seen[k] {
-				return nil, "", errors.New("invalid or repeated SSH name or alias")
+				return nil, "", nil, errors.New("invalid or repeated SSH name or alias")
 			}
 			seen[k] = true
 		}
@@ -128,16 +140,16 @@ func members(file *hosts.File, names []string, local func(hosts.Host) bool) ([]p
 			p.identities = append([]string{m.Identity}, m.Extra...)
 			for _, id := range p.identities {
 				if !safe.MatchString(id) {
-					return nil, "", errors.New("invalid SSH identity basename")
+					return nil, "", nil, errors.New("invalid SSH identity basename")
 				}
 			}
 		}
 		peers = append(peers, p)
 	}
 	if sources == 0 || len(wanted) > 0 {
-		return nil, "", errors.New("unknown selected host or no outbound members")
+		return nil, "", nil, errors.New("unknown selected host or no outbound members")
 	}
-	return peers, `from="` + strings.Join(from, ",") + `"`, nil
+	return peers, `from="` + strings.Join(from, ",") + `"`, notes, nil
 }
 
 func privateSubnet(n netip.Prefix) bool {
@@ -195,20 +207,23 @@ func config(peers []peer, user, id string) []string {
 	return append(lines, "Match all")
 }
 
-func Run(ctx context.Context, file *hosts.File, local func(hosts.Host) bool, action string, names []string) (Report, error) {
-	return execute(ctx, file, local, action, names, invoke)
+func Run(ctx context.Context, file *hosts.File, cfg *Config, local func(hosts.Host) bool, action string, names []string) (Report, error) {
+	return execute(ctx, file, cfg, local, action, names, invoke)
 }
 
-func execute(ctx context.Context, file *hosts.File, local func(hosts.Host) bool, action string, names []string, run transport) (Report, error) {
+func execute(ctx context.Context, file *hosts.File, cfg *Config, local func(hosts.Host) bool, action string, names []string, run transport) (Report, error) {
 	r := Report{Failures: []string{}}
-	peers, from, err := members(file, names, local)
+	peers, from, notes, err := members(file, cfg, names, local)
 	if err != nil {
 		return r, err
 	}
-	user := file.FleetSSH.User
+	r.Notes = notes
+	user := cfg.User
 	switch action {
 	case "check":
-		return check(ctx, peers, user, run), nil
+		c := check(ctx, peers, user, run)
+		c.Notes = notes
+		return c, nil
 	case "sync":
 		r.Stamp = time.Now().UTC().Format("20060102T150405.000000000Z")
 	case "plan":

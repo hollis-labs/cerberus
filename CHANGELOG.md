@@ -10,7 +10,7 @@ This file is backfilled from the git log on a good-faith basis, not exhaustively
 
 ### Added
 
-- **Fleet SSH** (proposed v0.6.0-beta.1, 2027-01-02, CW-20270102-0008). Preview and synchronize private SSH access from the host registry and verify access between pairs through the CLI, API and MCP.
+- **Fleet SSH** (proposed v0.6.0-beta.1, 2027-01-02, CW-20270102-0008). Preview and synchronize private SSH access from the host registry plus a private companion `fleet-ssh.yaml` (`hosts.yaml` is unchanged) and verify access between pairs through the CLI, API and MCP.
 
 ### Fixed
 

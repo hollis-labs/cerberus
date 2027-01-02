@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,22 +16,29 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func fixture(t *testing.T) *hosts.File {
+func fixture(t *testing.T) (*hosts.File, *Config) {
 	t.Helper()
 	f, err := hosts.Parse([]byte(`version: 1
-fleet_ssh: {user: sample, lan: [10.9.8.0/24]}
 hosts:
   - name: alpha
     tailnet_ip: 100.64.0.10
-    fleet_ssh: {aliases: [first], identity: id_example, extra: [id_other]}
   - name: beta
     tailnet_ip: 100.64.0.11
-    fleet_ssh: {inbound_only: true}
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f
+	c, err := Parse([]byte(`version: 1
+user: sample
+lan: [10.9.8.0/24]
+hosts:
+  alpha: {aliases: [first], identity: id_example, extra: [id_other]}
+  beta: {inbound_only: true}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, c
 }
 
 func synthetic(t *testing.T) string {
@@ -48,7 +56,7 @@ func synthetic(t *testing.T) string {
 func remote(hosts.Host) bool { return false }
 
 func TestPlanSyncRepeatRollback(t *testing.T) {
-	f := fixture(t)
+	f, cfg := fixture(t)
 	home := t.TempDir()
 	dir := filepath.Join(home, ".ssh")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -106,7 +114,7 @@ print(json.dumps(manage(Path(sys.argv[1]), json.load(sys.stdin))))`, dir)
 		return json.Unmarshal(b, out)
 	}
 	do := func(action string) Result {
-		r, err := execute(t.Context(), f, remote, action, nil, run)
+		r, err := execute(t.Context(), f, cfg, remote, action, nil, run)
 		if err != nil || r.OK != 2 || len(r.Failures) != 0 {
 			t.Fatalf("%s: %v %v", action, err, r.Failures)
 		}
@@ -139,25 +147,35 @@ print(json.dumps(manage(Path(sys.argv[1]), json.load(sys.stdin))))`, dir)
 }
 
 func TestRejectInvalidBeforeContact(t *testing.T) {
-	for _, bad := range []func(*hosts.File){
-		func(f *hosts.File) { f.FleetSSH.LAN = []string{"0.0.0.0/0"} },
-		func(f *hosts.File) { f.Hosts[0].FleetSSH.Identity = "../other" },
-		func(f *hosts.File) { f.Hosts[0].FleetSSH.Aliases = []string{"Beta"} },
-		func(f *hosts.File) { f.Hosts[0].FleetSSH.Aliases = []string{"first\nMatch all"} },
+	edit := func(name string, fn func(*Member)) func(*Config) {
+		return func(c *Config) { m := c.Hosts[name]; fn(&m); c.Hosts[name] = m }
+	}
+	for _, bad := range []func(*Config){
+		func(c *Config) { c.LAN = []string{"0.0.0.0/0"} },
+		func(c *Config) { c.User = "bad user" },
+		edit("alpha", func(m *Member) { m.Identity = "../other" }),
+		edit("alpha", func(m *Member) { m.Aliases = []string{"Beta"} }),
+		edit("alpha", func(m *Member) { m.Aliases = []string{"first\nMatch all"} }),
+		// A misspelled host name must not leave the real host on defaults.
+		func(c *Config) { c.Hosts["alhpa"] = Member{Inbound: true} },
 	} {
-		f := fixture(t)
-		bad(f)
-		if _, _, err := members(f, nil, remote); err == nil {
-			t.Fatal("accepted invalid registry")
+		f, c := fixture(t)
+		bad(c)
+		if _, _, _, err := members(f, c, nil, remote); err == nil {
+			t.Fatal("accepted invalid settings")
 		}
 	}
-	if _, _, err := members(fixture(t), []string{"missing"}, remote); err == nil {
+	f, c := fixture(t)
+	if _, _, _, err := members(f, c, []string{"missing"}, remote); err == nil {
 		t.Fatal("unknown target")
+	}
+	if _, _, _, err := members(f, nil, nil, remote); err == nil {
+		t.Fatal("missing settings accepted")
 	}
 }
 
 func TestSelectedPairs(t *testing.T) {
-	f := fixture(t)
+	f, cfg := fixture(t)
 	f.Hosts = append(f.Hosts, hosts.Host{Name: "gamma", TailnetIP: "100.64.0.12"})
 	run := func(_ context.Context, p peer, req request, out any) error {
 		if p.name == "beta" || req.Action != "check" {
@@ -170,7 +188,7 @@ func TestSelectedPairs(t *testing.T) {
 		return nil
 	}
 	for want, names := range map[int][]string{1: {"beta"}, 3: nil} {
-		r, err := execute(t.Context(), f, remote, "check", names, run)
+		r, err := execute(t.Context(), f, cfg, remote, "check", names, run)
 		if err != nil || r.OK != want || strings.Join(r.Failures, ",") != "gamma -> beta" {
 			t.Fatalf("%+v %v", r, err)
 		}
@@ -225,5 +243,42 @@ assert first == identities(root,names,False)
 `, dir)
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRegistryHostWithoutSettingsIsReported(t *testing.T) {
+	f, cfg := fixture(t)
+	f.Hosts = append(f.Hosts, hosts.Host{Name: "gamma", TailnetIP: "100.64.0.12"})
+	peers, _, notes, err := members(f, cfg, nil, remote)
+	if err != nil || len(peers) != 3 || len(notes) != 1 || !strings.HasPrefix(notes[0], "gamma:") || len(peers[2].identities) != 1 {
+		t.Fatalf("%+v %v %v", peers, notes, err)
+	}
+}
+
+func TestLoadCompanion(t *testing.T) {
+	dir := t.TempDir()
+	path := CompanionPath(filepath.Join(dir, "hosts.yaml"))
+	if _, err := Load(path); !errors.Is(err, ErrNotConfigured) {
+		t.Fatal(err)
+	}
+	const text = "version: 1\nuser: sample\nhosts:\n  alpha: {inbound_only: true}\n"
+	//nolint:gosec // Fixed test fixture under a temporary home.
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("loose mode accepted: %v", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil || c.User != "sample" || !c.Hosts["alpha"].Inbound {
+		t.Fatalf("%+v %v", c, err)
+	}
+	for _, bad := range []string{"", "version: 2\nuser: x\n", "version: 1\nuser: x\nfleet_ssh: {}\n", "version: 1\nuser: x\nhosts:\n  a: {inbound: true}\n"} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
 	}
 }

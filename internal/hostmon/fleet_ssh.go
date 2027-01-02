@@ -43,7 +43,11 @@ func (f *Fleet) runSSH(ctx context.Context, action string, names []string) (flee
 	if err != nil {
 		return fleetssh.Report{}, err
 	}
-	result, err := fleetssh.Run(ctx, file, f.isLocal, action, names)
+	cfg, err := fleetssh.Load(fleetssh.CompanionPath(f.Prober.o.HostsPath))
+	if err != nil {
+		return fleetssh.Report{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	result, err := fleetssh.Run(ctx, file, cfg, f.isLocal, action, names)
 	if err != nil {
 		return result, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
