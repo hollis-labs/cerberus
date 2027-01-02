@@ -238,8 +238,8 @@ Use `cerberus fleet ssh` to manage mutual SSH access for a private fleet.
 first. Membership stays in `hosts.yaml` and is unchanged by this feature: every
 Cerberus reader of that file keeps working. The SSH settings live in a private
 companion file, `fleet-ssh.yaml`, in the same folder as `hosts.yaml` (normally
-`~/.cerberus/`). It is read by the serving process, must be mode 0600 and is
-refused otherwise. Keep it out of every repo.
+`~/.cerberus/`). It is read by the serving process and must be owner-only
+(mode 0600 is recommended); any group or other access is refused. Keep it out of every repo.
 
 The serving account must already be able to use batch OpenSSH by name, with
 verified host keys. These commands use the account's OpenSSH configuration so

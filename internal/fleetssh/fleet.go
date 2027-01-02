@@ -93,7 +93,12 @@ func members(file *hosts.File, cfg *Config, names []string, local func(hosts.Hos
 	if len(unknown) > 0 {
 		// An entry for a host the registry lacks is usually a misspelled name,
 		// which would silently leave that host with default settings.
-		return nil, "", nil, fmt.Errorf("fleet-ssh.yaml names hosts missing from hosts.yaml: %s", strings.Join(unknown, ", "))
+		// A rename or typo usually produces both differences, so show both.
+		msg := "fleet-ssh.yaml names hosts missing from hosts.yaml: " + strings.Join(unknown, ", ")
+		if len(unlisted) > 0 {
+			msg += "; hosts.yaml hosts without a fleet-ssh.yaml entry: " + strings.Join(unlisted, ", ")
+		}
+		return nil, "", nil, errors.New(msg)
 	}
 	var notes []string
 	for _, name := range unlisted {

@@ -269,6 +269,22 @@ func TestLoadCompanion(t *testing.T) {
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("loose mode accepted: %v", err)
 	}
+	// Owner-only access is what is enforced; 0600 is the recommendation.
+	for _, mode := range []os.FileMode{0o600, 0o700} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err != nil {
+			t.Fatalf("mode %o refused: %v", mode, err)
+		}
+	}
+	//nolint:gosec // Fixed test fixture under a temporary home.
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("group-readable accepted")
+	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -280,5 +296,15 @@ func TestLoadCompanion(t *testing.T) {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+func TestRefusalNamesBothDifferences(t *testing.T) {
+	f, cfg := fixture(t)
+	cfg.Hosts["alhpa"] = cfg.Hosts["alpha"]
+	delete(cfg.Hosts, "alpha")
+	_, _, _, err := members(f, cfg, nil, remote)
+	if err == nil || !strings.Contains(err.Error(), "missing from hosts.yaml: alhpa") || !strings.Contains(err.Error(), "without a fleet-ssh.yaml entry: alpha") {
+		t.Fatalf("%v", err)
 	}
 }

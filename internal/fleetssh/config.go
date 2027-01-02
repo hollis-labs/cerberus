@@ -59,7 +59,8 @@ func Parse(data []byte) (*Config, error) {
 }
 
 // Load reads the companion file at path. The file names the SSH account and
-// addresses, so group and world access is refused.
+// addresses, so any group or world access is refused. Owner-only modes pass;
+// 0600 is the recommended one.
 func Load(path string) (*Config, error) {
 	f, err := os.Open(path) //nolint:gosec // operator config path
 	if errors.Is(err, os.ErrNotExist) {
